@@ -165,6 +165,42 @@ def test_silu():
     gradcheck(lambda *params: model(x).mse_loss(y), *model.parameters())
 
 
+def test_softplus():
+    # math's log1p and exp, written the same stable way
+    def ref(x):
+        return max(x, 0.0) + math.log1p(math.exp(-abs(x)))
+
+    points = [-1000.0, -40.0, -20.0, -3.0, -1.0, -0.2, 0.0, 0.5, 1.0, 3.0, 20.0, 40.0, 1000.0]
+    for x in points:
+        assert close(tensor([x]).softplus().data[0], ref(x), rel=1e-12, abs_tol=0.0), x
+    assert close(tensor([0.0]).softplus().data[0], math.log(2.0), rel=1e-15)
+    # far below 0 it's exp(x), which 1 + exp(x) would round away
+    assert close(tensor([-40.0]).softplus().data[0], math.exp(-40.0), rel=1e-12, abs_tol=0.0)
+    assert tensor([-1000.0]).softplus().data[0] == 0.0
+    assert tensor([1000.0]).softplus().data[0] == 1000.0
+    # softplus(x) - softplus(-x) = x, and it's above relu by at most log(2) (at 40 it's
+    # 40 + 4e-18, which is 40 as a float, so not strictly above)
+    for x in points[1:-1]:
+        a, b = tensor([x]).softplus().data[0], tensor([-x]).softplus().data[0]
+        assert close(a - b, x, rel=1e-12, abs_tol=1e-12), x
+        assert max(x, 0.0) <= a <= max(x, 0.0) + math.log(2.0) + 1e-15, x
+
+    # grads are sigmoid(x), against math and finite differences
+    a = tensor(points)
+    weights = [0.5 * k - 2.0 for k in range(len(points))]
+    (a.softplus() * tensor(weights)).sum().backward()
+    for x, w, g in zip(points, weights, a.grad):
+        assert close(g, w * ref_sigmoid(x)), x
+    assert a.grad[0] == 0.0 and a.grad[-1] == weights[-1]
+    gradcheck(lambda a: (a.softplus() * tensor(weights[1:-1])).sum(), tensor(points[1:-1]))
+    gradcheck(lambda a: (a.softplus() * a).sum(), tensor(points[2:-2]))
+
+    random.seed(4)
+    model = MLP([3, 5, 2], activation_fns=[lambda x: x.softplus()])
+    x, y = rand_tensor(4, 3), rand_tensor(4, 2)
+    gradcheck(lambda *params: model(x).mse_loss(y), *model.parameters())
+
+
 def test_softmax_per_row():
     logits = [[1.0, 2.0, 3.0], [1000.0, 0.0, -1000.0]]
     out = tensor(logits).softmax()

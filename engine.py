@@ -1488,6 +1488,39 @@ class tensor:
         out._backward = _backward
         return out
 
+    @staticmethod
+    def _log1p(e):
+        # log(1 + e) for small e >= 0. 1 + e rounds to a float u, and for e below about 1e-16
+        # u is exactly 1, so log(u) would be 0 while the answer is about e. log(u) is exactly
+        # right for u, and u - 1 is exactly what got added to 1, so scaling log(u) by
+        # e / (u - 1) fixes the rounding (Goldberg, "What every computer scientist should
+        # know about floating-point arithmetic", 1991)
+        u = 1.0 + e
+        if u == 1.0:
+            return e
+        return tensor._taylor_log(u) * e / (u - 1.0)
+
+    def softplus(self):
+        # softplus(x) = log(1 + exp(x)), a smooth relu: about 0 for very negative x, about x
+        # for big x, and log(2) at 0. it's always above relu, by at most log(2).
+        # exp(1000) is too big for a float, so it's worked out as
+        #   max(x, 0) + log(1 + exp(-|x|))
+        # where the exp is at most 1. d/dx = exp(x) / (1 + exp(x)) = sigmoid(x), so the slope
+        # goes smoothly from 0 to 1 where relu's jumps
+        out_data = [0.0] * len(self.data)
+        for i in range(len(self.data)):
+            x = self.data[i]
+            out_data[i] = max(x, 0.0) + self._log1p(self._taylor_exp(-abs(x)))
+
+        out = tensor(out_data, shape=self.shape, children=(self,), op='softplus')
+
+        def _backward():
+            for i in range(len(self.data)):
+                self.grad[i] += self._sigmoid(self.data[i]) * out.grad[i]
+
+        out._backward = _backward
+        return out
+
 
 def concat(tensors, axis=0):
     # joins tensors along one axis; every other dim must match. inside each [outer] block
