@@ -1645,6 +1645,32 @@ def where(condition, a, b):
     return out
 
 
+def one_hot(ids, num_classes=None):
+    # turns class ids into vectors of num_classes values, all 0 except a 1 at the id:
+    # one_hot([2, 0], 3) is [[0, 0, 1], [1, 0, 0]]. ids can be a list, nested lists or a
+    # tensor of any shape, and the result has shape ids.shape + (num_classes,).
+    # num_classes=None uses the largest id + 1. ids are labels, not something to learn,
+    # so the result is a constant with no grad going back to them.
+    # one_hot(ids, n) @ table picks rows of table, which is what an embedding does without
+    # building the vectors, and cross_entropy_loss takes one-hot targets
+    ids = ids if isinstance(ids, tensor) else tensor(ids)
+    for i in ids.data:
+        if isinstance(i, bool) or not float(i).is_integer() or i < 0:
+            raise ValueError(f"one_hot ids must be whole numbers >= 0, got {i!r}")
+    if num_classes is None:
+        if not ids.data:
+            raise ValueError("one_hot can't work out num_classes from no ids, pass it")
+        num_classes = int(max(ids.data)) + 1
+    if isinstance(num_classes, bool) or not isinstance(num_classes, int) or num_classes < 1:
+        raise ValueError(f"num_classes must be an int >= 1, got {num_classes!r}")
+    data = [0.0] * (len(ids.data) * num_classes)
+    for k, i in enumerate(ids.data):
+        if i >= num_classes:
+            raise ValueError(f"one_hot id {int(i)} is not below num_classes {num_classes}")
+        data[k * num_classes + int(i)] = 1.0
+    return tensor(data, shape=ids.shape + (num_classes,))
+
+
 def cosine_similarity(a, b, axis=-1, eps=1e-8):
     # the cosine of the angle between a and b along an axis: 1 for the same direction,
     # 0 at right angles, -1 for opposite directions, whatever the lengths:
