@@ -862,6 +862,53 @@ def test_getitem():
               + (t[:, 1:, 0].transpose() * weights[:2]).sum(), x)
 
 
+def test_pad():
+    x = tensor([[1.0, 2.0], [3.0, 4.0]])
+    y = x.pad([(1, 0), (0, 2)], value=9.0)
+    assert y.shape == (3, 4)
+    assert y.data == [9.0, 9.0, 9.0, 9.0,
+                      1.0, 2.0, 9.0, 9.0,
+                      3.0, 4.0, 9.0, 9.0]
+    # one pair pads only the last dim; no pairs, or all zeros, leaves the values as they are
+    assert x.pad([(2, 1)]).data == [0.0, 0.0, 1.0, 2.0, 0.0, 0.0, 0.0, 3.0, 4.0, 0.0]
+    assert x.pad([]).data == x.data and x.pad([(0, 0), (0, 0)]).shape == (2, 2)
+    # 1-d and 3-d
+    assert tensor([5.0]).pad([(1, 2)], value=-1.0).data == [-1.0, 5.0, -1.0, -1.0]
+    cube = tensor([[[float(100 * i + 10 * j + k) for k in range(2)] for j in range(3)] for i in range(2)])
+    padded = cube.pad([(1, 1), (0, 0), (2, 0)])
+    assert padded.shape == (4, 3, 4)
+    for i in range(4):
+        for j in range(3):
+            for k in range(4):
+                want = cube.get_element(i - 1, j, k - 2) if 1 <= i <= 2 and k >= 2 else 0.0
+                assert padded.get_element(i, j, k) == want, (i, j, k)
+
+    # backward: each value of x gets the grad at its spot, the border's grads go nowhere
+    a = tensor([[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]])
+    weights = tensor([[float(10 * r + c) for c in range(5)] for r in range(4)])
+    (a.pad([(1, 1), (1, 1)]) * weights).sum().backward()
+    assert a.grad == [11.0, 12.0, 13.0, 21.0, 22.0, 23.0]
+    gradcheck(lambda a: (a.pad([(2, 0), (1, 3)], value=0.5) * a.pad([(1, 1), (2, 2)])).sum(), tensor([[0.3, -1.2], [2.0, 0.7]]))
+
+    # padding then a convolution without padding is conv2d's own padding, values and grads
+    random.seed(5)
+    img = tensor([random.uniform(-1, 1) for _ in range(2 * 3 * 5 * 4)]).reshape(2, 3, 5, 4)
+    w = tensor([random.uniform(-1, 1) for _ in range(4 * 3 * 3 * 3)]).reshape(4, 3, 3, 3)
+    by_pad = img.pad([(1, 1), (1, 1)]).conv2d(w)
+    built_in = img.conv2d(w, padding=1)
+    assert by_pad.shape == built_in.shape == (2, 4, 5, 4)
+    assert all(close(p, q) for p, q in zip(by_pad.data, built_in.data))
+    by_pad.sum().backward()
+    grads = (list(img.grad), list(w.grad))
+    img.grad, w.grad = [0.0] * len(img.data), [0.0] * len(w.data)
+    built_in.sum().backward()
+    assert all(close(p, q) for p, q in zip(grads[0], img.grad))
+    assert all(close(p, q) for p, q in zip(grads[1], w.grad))
+
+    for bad in ([(1, 1)] * 3, [(1,)], [(-1, 0)], [(1.5, 0)], [(True, 0)]):
+        assert raises(lambda: x.pad(bad), ValueError), bad
+
+
 def test_gather():
     # by hand: along axis 1 each row picks its own columns, along axis 0 each column its own row
     a = tensor([[1.0, 5.0, 2.0], [7.0, 0.0, 3.0]])

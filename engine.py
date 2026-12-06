@@ -699,6 +699,45 @@ class tensor:
         out._backward = _backward
         return out
 
+    def pad(self, widths, value=0.0):
+        # puts a border of value around the tensor. widths has one (before, after) pair for
+        # each of the last len(widths) dims, so for images (N, C, H, W)
+        # x.pad([(1, 1), (2, 2)]) adds a row above and below and two columns on each side,
+        # (N, C, H + 2, W + 4). the dims in front are left alone.
+        # every value of self lands at one spot of the output, its index moved on by the
+        # befores, so backward hands it the grad at that spot. the border is made of
+        # constants and sends nothing back
+        widths = [tuple(w) for w in widths]
+        if len(widths) > len(self.shape):
+            raise ValueError(f"pad got {len(widths)} pairs of widths for a tensor with {len(self.shape)} dims")
+        for w in widths:
+            if len(w) != 2 or any(isinstance(n, bool) or not isinstance(n, int) or n < 0 for n in w):
+                raise ValueError(f"pad widths must be (before, after) pairs of ints >= 0, got {w!r}")
+        widths = [(0, 0)] * (len(self.shape) - len(widths)) + widths
+        out_shape = tuple(d + b + a for d, (b, a) in zip(self.shape, widths))
+        out_strides = self._compute_strides(out_shape)
+
+        # where each value of self goes, in self's order: index k along a dim of self is
+        # index k + before along the same dim of the output
+        dst = [0]
+        for size, (before, _), stride in zip(self.shape, widths, out_strides):
+            dst = [j + (k + before) * stride for j in dst for k in range(size)]
+
+        size = 1
+        for d in out_shape:
+            size *= d
+        out_data = [float(value)] * size
+        for i, j in enumerate(dst):
+            out_data[j] = self.data[i]
+        out = tensor(out_data, shape=out_shape, children=(self,), op='pad')
+
+        def _backward():
+            for i, j in enumerate(dst):
+                self.grad[i] += out.grad[j]
+
+        out._backward = _backward
+        return out
+
     def relu(self):
         out_data = [0.0] * len(self.data)
         for i in range(len(self.data)):
