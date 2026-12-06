@@ -8,14 +8,18 @@ import time
 import urllib.request
 
 from engine import tensor, no_grad
-from nn import sequential, conv2d, max_pool2d, flatten, linear, kaiming_normal
-from optim import AdamW, CosineAnnealingLR
+from nn import sequential, conv2d, max_pool2d, flatten, linear, kaiming_normal, group_norm
+from optim import AdamW, SGD, CosineAnnealingLR
 from data import batches
 
 URL = "https://archive.ics.uci.edu/ml/machine-learning-databases/optdigits/"
 HERE = os.path.dirname(os.path.abspath(__file__))
 DATA_DIR = os.path.join(HERE, "datasets")
 WEIGHTS_PATH = os.path.join(HERE, "checkpoints", "digits_cnn.json")
+# things to try. the defaults are what the numbers in the readme came from
+SEED = 0
+NORM = "none"         # "none", or "group" for a group_norm with 4 groups after each conv
+OPTIMIZER = "adamw"   # "adamw" (lr 0.01), "sgd" with momentum 0.9 or "nesterov" (lr 0.05)
 
 
 def load_digits(filename):
@@ -41,10 +45,16 @@ def load_digits(filename):
 
 def make_model():
     # 8x8 -> conv -> 8x8 -> pool -> 4x4 -> conv -> 4x4 -> pool -> 2x2, then 16 * 2 * 2 = 64
-    # numbers per image go into a linear layer with one score per digit
+    # numbers per image go into a linear layer with one score per digit.
+    # NORM = "group" puts a group_norm between each conv and its relu
+    def norm(channels):
+        return [group_norm(4, channels)] if NORM == "group" else []
+
+    if NORM not in ("none", "group"):
+        raise ValueError(f"NORM must be 'none' or 'group', got {NORM!r}")
     model = sequential(
-        conv2d(1, 8, kernel_size=3, padding=1), lambda x: x.relu(), max_pool2d(2),
-        conv2d(8, 16, kernel_size=3, padding=1), lambda x: x.relu(), max_pool2d(2),
+        conv2d(1, 8, kernel_size=3, padding=1), *norm(8), lambda x: x.relu(), max_pool2d(2),
+        conv2d(8, 16, kernel_size=3, padding=1), *norm(16), lambda x: x.relu(), max_pool2d(2),
         flatten(), linear(64, 10),
     )
     # the conv layers feed relus, so use kaiming init for their filters
@@ -65,14 +75,19 @@ def evaluate(model, images, labels):
     return loss_sum / len(labels), correct / len(labels)
 
 
-random.seed(0)
+random.seed(SEED)
 train_x, train_y = load_digits("optdigits.tra")
 test_x, test_y = load_digits("optdigits.tes")
 print(f"{len(train_y)} training images, {len(test_y)} test images\n")
 
 model = make_model()
 epochs = 5
-optimizer = AdamW(model.parameters(), lr=0.01, weight_decay=0.01)
+if OPTIMIZER == "adamw":
+    optimizer = AdamW(model.parameters(), lr=0.01, weight_decay=0.01)
+elif OPTIMIZER in ("sgd", "nesterov"):
+    optimizer = SGD(model.parameters(), lr=0.05, momentum=0.9, nesterov=OPTIMIZER == "nesterov")
+else:
+    raise ValueError(f"OPTIMIZER must be 'adamw', 'sgd' or 'nesterov', got {OPTIMIZER!r}")
 schedule = CosineAnnealingLR(optimizer, T_max=epochs)
 
 for epoch in range(1, epochs + 1):
