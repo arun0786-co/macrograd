@@ -36,6 +36,20 @@ gradcheck(lambda a: (a.tanh() * a).sum(), x)  # True, or raises at the first mis
 
 `train_digits.py` trains a small CNN, two conv + max pool blocks and a linear layer, on UCI optdigits: 8x8 images of handwritten digits. The test digits were written by different people than the training digits. Five epochs take about a minute and get 97.0% of the 1797 test images right (96.4% to 97.0% across seeds 0 to 3).
 
+`NORM = "group"` puts a `group_norm` with 4 groups between each conv and its relu, and `OPTIMIZER` switches AdamW (lr 0.01) for `SGD` with momentum 0.9 (lr 0.05), with or without `nesterov`. Each setting ran on seeds 0 to 3, 5 epochs, four runs at once:
+
+| Setting | Test accuracy (seeds 0 to 3) | Mean | Mean test loss |
+|---|---|---|---|
+| Defaults (AdamW) | 97.0 / 96.8 / 96.4 / 96.6% | 96.70% | 0.096 |
+| `NORM = "group"` | 96.8 / 97.9 / 97.0 / 97.0% | 97.16% | 0.084 |
+| `OPTIMIZER = "sgd"` | 96.4 / 97.1 / 95.9 / 97.3% | 96.66% | 0.103 |
+| `OPTIMIZER = "nesterov"` | 96.4 / 97.2 / 95.5 / 97.6% | 96.67% | 0.100 |
+| Group norm and Nesterov | 96.9 / 97.5 / 96.7 / 97.6% | 97.19% | 0.082 |
+
+- Group norm helped with both optimizers: about half a point more digits right on average, and a lower test loss on 7 of the 8 seed pairs, though one seed was 0.2 points worse with AdamW. The spread across seeds is about a point, so it's a small effect seen four times each, not a sure one. Each epoch takes 15 to 20% longer.
+- Nesterov did no better than plain momentum here: the same mean, and the seeds moved both ways. On the bowl in the tests it settles much sooner, but a CNN's loss over 5 epochs of noisy batches isn't that bowl.
+- The defaults stay as they were, so the numbers above still hold.
+
 `train_gpt.py` trains a tiny character-level GPT on tiny Shakespeare, 1.1 million characters from the plays. The model has token and position embeddings, one transformer block with 4 heads, 32 numbers per character and a 16-character context, 17,505 parameters in all. 1500 steps of 8 random windows take about 13 minutes. Guessing evenly among the 65 characters would score a loss of 4.17, and a bigram model that only looks at the previous character scores 2.48. The model gets 2.18 on held-out text (2.19 with another seed). Then it writes 300 characters after `ROMEO:`:
 
 ```text
