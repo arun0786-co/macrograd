@@ -903,6 +903,45 @@ def test_one_hot():
     assert one_hot([], 3).shape == (0, 3)
 
 
+def test_roll():
+    row = tensor([1.0, 2.0, 3.0, 4.0, 5.0])
+    assert row.roll(1).data == [5.0, 1.0, 2.0, 3.0, 4.0]
+    assert row.roll(-2).data == [3.0, 4.0, 5.0, 1.0, 2.0]
+    # whole turns change nothing, and bigger shifts wrap
+    assert row.roll(0).data == row.data and row.roll(5).data == row.data and row.roll(-10).data == row.data
+    assert row.roll(7).data == row.roll(2).data
+    assert row.roll(3).roll(-3).data == row.data
+
+    # 3-d along each axis, against moving every index by hand
+    cube = tensor([[[float(100 * i + 10 * j + k) for k in range(4)] for j in range(3)] for i in range(2)])
+    for axis, shift in ((0, 1), (1, 2), (2, -1), (-1, 3), (-3, 5)):
+        out = cube.roll(shift, axis=axis)
+        assert out.shape == cube.shape
+        a = axis % 3
+        for i in range(2):
+            for j in range(3):
+                for k in range(4):
+                    idx = [i, j, k]
+                    idx[a] = (idx[a] - shift) % cube.shape[a]
+                    assert out.get_element(i, j, k) == cube.get_element(*idx), (axis, shift, i, j, k)
+    # axis=None rolls the flat values and keeps the shape
+    flat = cube.roll(5)
+    assert flat.shape == cube.shape and flat.data == cube.data[-5:] + cube.data[:-5]
+
+    # backward rolls the grad back
+    a = tensor([[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]])
+    weights = tensor([[10.0, 20.0, 30.0], [40.0, 50.0, 60.0]])
+    (a.roll(1, axis=1) * weights).sum().backward()
+    assert a.grad == [20.0, 30.0, 10.0, 50.0, 60.0, 40.0]
+    b = tensor([[0.3, -1.2, 0.8], [2.0, 0.7, -0.4]])
+    gradcheck(lambda b: (b.roll(1, axis=0) * b.roll(-1) * b).sum(), b)
+
+    for bad in (1.5, True, "1"):
+        assert raises(lambda: row.roll(bad), ValueError), bad
+    for axis in (1, -2, 0.0, True):
+        assert raises(lambda: row.roll(1, axis=axis), ValueError), axis
+
+
 def test_pad():
     x = tensor([[1.0, 2.0], [3.0, 4.0]])
     y = x.pad([(1, 0), (0, 2)], value=9.0)

@@ -738,6 +738,41 @@ class tensor:
         out._backward = _backward
         return out
 
+    def roll(self, shift, axis=None):
+        # moves the values shift places along an axis, and the ones pushed off the end come
+        # back in at the start: [1, 2, 3, 4].roll(1) is [4, 1, 2, 3]. a negative shift goes
+        # the other way. axis=None rolls all the values as one long row and keeps the shape.
+        # value k along the axis goes to (k + shift) mod n, so every value lands at exactly
+        # one spot, and backward gives it the grad from there (rolling the grad back by -shift)
+        if isinstance(shift, bool) or not isinstance(shift, int):
+            raise ValueError(f"roll shift must be an int, got {shift!r}")
+        if axis is None:
+            n = len(self.data)
+            dst = [(k + shift) % n for k in range(n)] if n else []
+        else:
+            if isinstance(axis, bool) or not isinstance(axis, int) or not -len(self.shape) <= axis < len(self.shape):
+                raise ValueError(f"roll axis must be an int in [{-len(self.shape)}, {len(self.shape)}), got {axis!r}")
+            axis %= len(self.shape)
+            n, stride = self.shape[axis], self.strides[axis]
+            # flat index i is k = (i // stride) % n along the axis; moving to k' changes it
+            # by (k' - k) * stride
+            dst = []
+            for i in range(len(self.data)):
+                k = (i // stride) % n
+                dst.append(i + ((k + shift) % n - k) * stride)
+
+        out_data = [0.0] * len(self.data)
+        for i, j in enumerate(dst):
+            out_data[j] = self.data[i]
+        out = tensor(out_data, shape=self.shape, children=(self,), op='roll')
+
+        def _backward():
+            for i, j in enumerate(dst):
+                self.grad[i] += out.grad[j]
+
+        out._backward = _backward
+        return out
+
     def relu(self):
         out_data = [0.0] * len(self.data)
         for i in range(len(self.data)):
