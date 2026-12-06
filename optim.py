@@ -22,14 +22,22 @@ class SGD(optimizer):
     # momentum keeps a running velocity, v = momentum * v + g, and steps along v instead
     # of g, so steps that keep pointing the same way build up speed and noisy ones cancel.
     # momentum=0 and weight_decay=0 is plain SGD: w -= lr * g
-    def __init__(self, parameters, lr=0.01, momentum=0.0, weight_decay=0.0):
+    # nesterov=True steps along g + momentum * v instead of v: the gradient now plus the
+    # momentum the next step is about to add. Sutskever et al. (2013) write it as taking the
+    # gradient at the look-ahead point w + momentum * v (in their v, which is -lr times this
+    # one); this form follows those look-ahead points and only needs the gradient at w. it
+    # brakes sooner when the gradient turns around, so it overshoots less
+    def __init__(self, parameters, lr=0.01, momentum=0.0, weight_decay=0.0, nesterov=False):
         super().__init__(parameters, lr)
         if not 0 <= momentum < 1:
             raise ValueError(f"momentum must be in [0, 1), got {momentum}")
         if weight_decay < 0:
             raise ValueError(f"weight_decay must be >= 0, got {weight_decay}")
+        if nesterov and momentum == 0:
+            raise ValueError("nesterov needs momentum > 0")
         self.momentum = momentum
         self.weight_decay = weight_decay
+        self.nesterov = nesterov
         self.velocity = [[0.0] * len(p.data) for p in self.parameters]
 
     def step(self):
@@ -37,7 +45,7 @@ class SGD(optimizer):
             for i in range(len(p.data)):
                 g = p.grad[i] + self.weight_decay * p.data[i]
                 v[i] = self.momentum * v[i] + g
-                p.data[i] -= self.lr * v[i]
+                p.data[i] -= self.lr * (g + self.momentum * v[i] if self.nesterov else v[i])
 
 class Adagrad(optimizer):
     # gives every weight its own step size by dividing by the size of all its gradients so far:

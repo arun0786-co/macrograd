@@ -1521,6 +1521,57 @@ def test_sgd_momentum_and_weight_decay():
     assert finals[1] < finals[0]
 
 
+def test_sgd_nesterov():
+    # gradient fixed at 1: v goes 1, 1.9, 2.71, and each step is 1 + 0.9 v
+    w = tensor([0.0])
+    opt = SGD([w], lr=0.1, momentum=0.9, nesterov=True)
+    expected, v = 0.0, 0.0
+    for _ in range(3):
+        w.grad = [1.0]
+        opt.step()
+        v = 0.9 * v + 1.0
+        expected -= 0.1 * (1.0 + 0.9 * v)
+        assert close(w.data[0], expected)
+    assert close(w.data[0], -0.1 * (1.9 + 2.71 + 3.439))
+
+    # it follows the look-ahead points w + m v of Sutskever et al.'s form, which takes the
+    # gradient there: on f(w) = a w^2 / 2 the gradient at any point is a times the point
+    a, lr, m = 0.7, 0.3, 0.9
+    w = tensor([5.0])
+    opt = SGD([w], lr=lr, momentum=m, nesterov=True)
+    ws, vs = 5.0, 0.0
+    for _ in range(10):
+        opt.zero_grad()
+        ((w * w) * (a / 2)).sum().backward()
+        opt.step()
+        vs = m * vs - lr * a * (ws + m * vs)
+        ws += vs
+        assert close(w.data[0], ws + m * vs, rel=1e-12, abs_tol=1e-12)
+
+    # weight decay goes into g first, as without nesterov
+    w = tensor([2.0])
+    w.grad = [0.5]
+    SGD([w], lr=0.1, momentum=0.9, weight_decay=0.25, nesterov=True).step()
+    g = 0.5 + 0.25 * 2.0
+    assert close(w.data[0], 2.0 - 0.1 * (g + 0.9 * g))
+
+    # on f(w) = w^2 / 2 with lr 0.5 it brakes in time and settles where plain momentum is
+    # still swinging. with lr 1.5 its steps are too big and it blows up where plain
+    # momentum doesn't, so it isn't better everywhere
+    def final(lr, nesterov):
+        w = tensor([10.0])
+        opt = SGD([w], lr=lr, momentum=0.9, nesterov=nesterov)
+        for _ in range(60):
+            opt.zero_grad()
+            ((w * w) * 0.5).sum().backward()
+            opt.step()
+        return abs(w.data[0])
+    assert final(0.5, True) < 1e-8 and final(0.5, False) > 0.1
+    assert final(1.5, True) > 1e6 and final(1.5, False) < 1.0
+
+    assert raises(lambda: SGD([w], lr=0.1, nesterov=True), ValueError)
+
+
 def test_adagrad():
     # steady gradient of 1: after t steps s = t, so step t moves lr / sqrt(t)
     w = tensor([0.0])
