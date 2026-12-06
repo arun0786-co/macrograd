@@ -192,7 +192,7 @@ Layers subclass `module`. `.parameters()` finds every tensor a module stores, in
 
 ### optim.py
 
-- `SGD` with optional `momentum` and `weight_decay`.
+- `SGD` with optional `momentum` and `weight_decay`. `nesterov=True` steps along the gradient plus the momentum the next step is about to add, `g + momentum * v`, which brakes sooner when the gradient turns around. On `w^2 / 2` with lr 0.5 it settles to 4e-10 in 60 steps where plain momentum is still at 0.3, but with lr 1.5 it blows up where plain momentum doesn't.
 - `Adagrad` gives each weight its own step size: it divides the step by the square root of the sum of all that weight's squared gradients so far. Weights with big gradients take small steps, and the steps keep shrinking as training goes on.
 - `RMSprop` divides by a running average of recent squared gradients instead, so the steps stay about `lr` and don't shrink forever. With no correction for the average starting at 0, the first step is 10 times `lr` with the default `alpha=0.99`.
 - `Adam`, which keeps a momentum and a velocity for each parameter. It's RMSprop plus momentum and that correction.
