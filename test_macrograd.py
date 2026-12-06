@@ -6,7 +6,7 @@ import random
 import tempfile
 import weakref
 
-from engine import tensor, concat, cosine_similarity, gradcheck, no_grad, is_grad_enabled, stack, where
+from engine import tensor, concat, cosine_similarity, gradcheck, no_grad, is_grad_enabled, one_hot, stack, where
 from nn import MLP, avg_pool2d, batch_norm, conv2d, dropout, embedding, flatten, group_norm, gru_cell, layer_norm, linear, lstm_cell, max_pool2d, module, multi_head_attention, rms_norm, rnn_cell, sequential, swiglu, transformer_block
 from nn import xavier_uniform, xavier_normal, kaiming_uniform, kaiming_normal, scaled_dot_product_attention, sample, sinusoidal_positions, rotary_embedding
 from optim import SGD, Adagrad, RMSprop, Adam, AdamW, Lion, EMA, clip_grad_norm, StepLR, CosineAnnealingLR, LinearWarmup, ReduceLROnPlateau
@@ -860,6 +860,47 @@ def test_getitem():
     weights = tensor([[0.5, -1.0], [2.0, 3.0], [-0.7, 1.5]])
     gradcheck(lambda t: (t[1, :, [3, 0, 3]] * tensor([0.5, -1.0, 2.0])).sum()
               + (t[:, 1:, 0].transpose() * weights[:2]).sum(), x)
+
+
+def test_one_hot():
+    out = one_hot([2, 0, 1], 4)
+    assert out.shape == (3, 4)
+    assert out.data == [0.0, 0.0, 1.0, 0.0,
+                        1.0, 0.0, 0.0, 0.0,
+                        0.0, 1.0, 0.0, 0.0]
+    # num_classes from the largest id, nested lists, tensors and whole-number floats
+    assert one_hot([1, 3]).shape == (2, 4)
+    grid = one_hot([[0, 2], [1, 1]], 3)
+    assert grid.shape == (2, 2, 3) and grid.data == [1, 0, 0, 0, 0, 1, 0, 1, 0, 0, 1, 0]
+    assert one_hot(tensor([1.0, 0.0]), 2).data == [0.0, 1.0, 1.0, 0.0]
+    assert one_hot(tensor(2.0), 3).shape == (3,)
+    # every row sums to 1 and argmax gives the ids back
+    random.seed(7)
+    ids = [random.randrange(5) for _ in range(20)]
+    h = one_hot(ids, 5)
+    assert h.sum(axis=1).data == [1.0] * 20
+    assert h.argmax(axis=1).data == ids
+
+    # one_hot(ids) @ table picks the rows, like an embedding, and only the picked rows
+    # of the table get grads, once per time they were picked
+    emb = embedding(5, 3)
+    picked = one_hot(ids, 5) @ emb.weight
+    assert all(close(a, b) for a, b in zip(picked.data, emb(ids).data))
+    picked.sum().backward()
+    assert emb.weight.grad == [float(ids.count(r)) for r in range(5) for _ in range(3)]
+    # a constant: no children, nothing to send grads to
+    assert not h._prev
+
+    # one-hot targets in cross_entropy_loss give the same loss as nll on the ids
+    logits = tensor([[random.uniform(-2, 2) for _ in range(5)] for _ in range(20)])
+    assert close(logits.cross_entropy_loss(one_hot(ids, 5)).data[0], logits.log_softmax().nll_loss(ids).data[0])
+
+    for bad in ([-1], [1.5], [True], [3]):
+        assert raises(lambda: one_hot(bad, 3), ValueError), bad
+    for n in (0, 2.0, True, -1):
+        assert raises(lambda: one_hot([0], n), ValueError), n
+    assert raises(lambda: one_hot([]), ValueError)
+    assert one_hot([], 3).shape == (0, 3)
 
 
 def test_pad():
