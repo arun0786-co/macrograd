@@ -942,6 +942,50 @@ def test_roll():
         assert raises(lambda: row.roll(1, axis=axis), ValueError), axis
 
 
+def test_tril_triu():
+    x = tensor([[1.0, 2.0, 3.0], [4.0, 5.0, 6.0], [7.0, 8.0, 9.0]])
+    assert x.tril().data == [1.0, 0.0, 0.0, 4.0, 5.0, 0.0, 7.0, 8.0, 9.0]
+    assert x.triu().data == [1.0, 2.0, 3.0, 0.0, 5.0, 6.0, 0.0, 0.0, 9.0]
+    assert x.tril(1).data == [1.0, 2.0, 0.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0]
+    assert x.triu(-1).data == [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 0.0, 8.0, 9.0]
+    assert x.tril(-3).data == [0.0] * 9 and x.triu(3).data == [0.0] * 9
+    # tril(k) and triu(k + 1) split the matrix between them, for wide, tall and batched ones
+    random.seed(8)
+    for shape in ((3, 5), (5, 2), (2, 3, 4)):
+        n = 1
+        for d in shape:
+            n *= d
+        m = tensor([random.uniform(-1, 1) for _ in range(n)]).reshape(*shape)
+        for k in (-2, -1, 0, 1, 3):
+            low, up = m.tril(k), m.triu(k + 1)
+            assert low.shape == shape and all(a + b == c for a, b, c in zip(low.data, up.data, m.data)), (shape, k)
+            assert all(a == 0.0 or b == 0.0 for a, b in zip(low.data, up.data))
+    # every matrix of a batch the same way
+    batch = tensor([[[1.0, 2.0], [3.0, 4.0]], [[5.0, 6.0], [7.0, 8.0]]])
+    assert batch.triu().data == [1.0, 2.0, 0.0, 4.0, 5.0, 6.0, 0.0, 8.0]
+
+    # ones(T, T).tril() is the causal mask: attention built with it is causal attention
+    T, d = 4, 3
+    q = tensor([[random.uniform(-1, 1) for _ in range(d)] for _ in range(T)])
+    k = tensor([[random.uniform(-1, 1) for _ in range(d)] for _ in range(T)])
+    v = tensor([[random.uniform(-1, 1) for _ in range(d)] for _ in range(T)])
+    allowed = tensor([[1.0] * T for _ in range(T)]).tril()
+    by_mask = where(allowed, (q @ k.transpose()) * d ** -0.5, float("-inf")).softmax() @ v
+    causal = scaled_dot_product_attention(q, k, v, causal=True)
+    assert all(close(a, b) for a, b in zip(by_mask.data, causal.data))
+
+    # the kept values get their grads, the zeroed ones none
+    a = tensor([[1.0, 2.0], [3.0, 4.0]])
+    (a.tril() * tensor([[10.0, 20.0], [30.0, 40.0]])).sum().backward()
+    assert a.grad == [10.0, 0.0, 30.0, 40.0]
+    b = tensor([[0.3, -1.2, 0.8], [2.0, 0.7, -0.4]])
+    gradcheck(lambda b: (b.triu(1) * b.tril() + b.tril(-1) * b).sum(), b)
+
+    assert raises(lambda: tensor([1.0, 2.0]).tril(), ValueError)
+    for bad in (0.5, True, "1"):
+        assert raises(lambda: x.triu(bad), ValueError), bad
+
+
 def test_pad():
     x = tensor([[1.0, 2.0], [3.0, 4.0]])
     y = x.pad([(1, 0), (0, 2)], value=9.0)

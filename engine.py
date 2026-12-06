@@ -773,6 +773,39 @@ class tensor:
         out._backward = _backward
         return out
 
+    def _triangle(self, k, lower):
+        # keeps the values on and below (lower) or on and above (upper) diagonal k of the
+        # last two dims, and sets the rest to 0. a value at row i, column j is on diagonal
+        # j - i: 0 is the main diagonal, k > 0 is above it, k < 0 below. the dims in front
+        # are a batch, each matrix done the same way. the kept values pass their grad back
+        # and the zeroed ones send nothing
+        if len(self.shape) < 2:
+            raise ValueError(f"{'tril' if lower else 'triu'} needs at least 2 dims, got shape {self.shape}")
+        if isinstance(k, bool) or not isinstance(k, int):
+            raise ValueError(f"diagonal k must be an int, got {k!r}")
+        rows, cols = self.shape[-2:]
+        keep = [(j - i <= k) if lower else (j - i >= k) for i in range(rows) for j in range(cols)]
+        n = rows * cols
+        out = tensor([x if keep[i % n] else 0.0 for i, x in enumerate(self.data)], shape=self.shape,
+                     children=(self,), op='tril' if lower else 'triu')
+
+        def _backward():
+            for i in range(len(self.data)):
+                if keep[i % n]:
+                    self.grad[i] += out.grad[i]
+
+        out._backward = _backward
+        return out
+
+    def tril(self, k=0):
+        # the lower triangle: x[..., i, j] for j <= i + k, else 0. ones(T, T).tril() is
+        # the causal mask, a 1 wherever position i may look at position j
+        return self._triangle(k, True)
+
+    def triu(self, k=0):
+        # the upper triangle: x[..., i, j] for j >= i + k, else 0
+        return self._triangle(k, False)
+
     def relu(self):
         out_data = [0.0] * len(self.data)
         for i in range(len(self.data)):
