@@ -855,6 +855,46 @@ class layer_norm(module):
         return f"LayerNorm({self.gamma.shape[0]}, eps={self.eps})"
 
 
+class group_norm(module):
+    # for images (N, C, H, W), or any (N, C, ...): splits the C channels into num_groups
+    # groups of C // num_groups neighbouring channels, and normalizes each example's group
+    # over its channels and all their positions together, to mean 0 and variance 1. then
+    # every channel gets its own learned gamma and beta, starting at 1 and 0 (Wu and He, 2018).
+    # like layer_norm, an example's output doesn't depend on the rest of the batch, so it
+    # works the same with a batch of 1, where batch_norm's batch statistics fall apart.
+    # num_groups=1 normalizes everything in an example together, like layer_norm over
+    # (C, H, W); num_groups=C normalizes each channel on its own (instance norm).
+    # each (example, group) becomes one row for .layer_norm, so backward comes from that
+    # and from reshape, * and +
+    def __init__(self, num_groups, num_channels, eps=1e-5):
+        super().__init__()
+        for name, n in (("num_groups", num_groups), ("num_channels", num_channels)):
+            if isinstance(n, bool) or not isinstance(n, int) or n < 1:
+                raise ValueError(f"{name} must be an int >= 1, got {n!r}")
+        if num_channels % num_groups:
+            raise ValueError(f"num_channels {num_channels} must split evenly into num_groups {num_groups}")
+        self.num_groups = num_groups
+        self.eps = eps
+        self.gamma = tensor([1.0] * num_channels)
+        self.beta = tensor([0.0] * num_channels)
+
+    def __call__(self, x):
+        C = self.gamma.shape[0]
+        if len(x.shape) < 2 or x.shape[1] != C:
+            raise ValueError(f"group_norm expects shape (N, {C}, ...), got {x.shape}")
+        N, G = x.shape[0], self.num_groups
+        # (N, C, ...) is stored example by example and channel by channel, so the values of
+        # one group sit next to each other: (N, G, rest) is a reshape, no copying around
+        x_hat = x.reshape(N, G, -1).layer_norm(self.eps).reshape(*x.shape)
+        # gamma and beta (C,) as (C, 1, ..., 1), so they line up with dim 1 and repeat over
+        # the positions
+        per_channel = (C,) + (1,) * (len(x.shape) - 2)
+        return x_hat * self.gamma.reshape(*per_channel) + self.beta.reshape(*per_channel)
+
+    def __repr__(self):
+        return f"GroupNorm({self.num_groups}, {self.gamma.shape[0]}, eps={self.eps})"
+
+
 class rms_norm(module):
     # divides each example's features (the last dim) by their root mean square, then
     # scales by a learned gamma, one per feature, starting at 1. there's no beta: the

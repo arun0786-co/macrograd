@@ -7,7 +7,7 @@ import tempfile
 import weakref
 
 from engine import tensor, concat, cosine_similarity, gradcheck, no_grad, is_grad_enabled, stack, where
-from nn import MLP, avg_pool2d, batch_norm, conv2d, dropout, embedding, flatten, gru_cell, layer_norm, linear, lstm_cell, max_pool2d, module, multi_head_attention, rms_norm, rnn_cell, sequential, swiglu, transformer_block
+from nn import MLP, avg_pool2d, batch_norm, conv2d, dropout, embedding, flatten, group_norm, gru_cell, layer_norm, linear, lstm_cell, max_pool2d, module, multi_head_attention, rms_norm, rnn_cell, sequential, swiglu, transformer_block
 from nn import xavier_uniform, xavier_normal, kaiming_uniform, kaiming_normal, scaled_dot_product_attention, sample, sinusoidal_positions, rotary_embedding
 from optim import SGD, Adagrad, RMSprop, Adam, AdamW, Lion, EMA, clip_grad_norm, StepLR, CosineAnnealingLR, LinearWarmup, ReduceLROnPlateau
 from data import batches, bpe
@@ -2116,6 +2116,65 @@ def test_rms_norm():
     assert repr(norm) == "RMSNorm(5, eps=1e-05)"
     loose = rms_norm(3, eps=0.5)
     assert all(close(v, 2.0 / math.sqrt(4.0 + 0.5)) for v in loose(tensor([[2.0, 2.0, 2.0]])).data)
+
+
+def test_group_norm():
+    def ref(x, N, C, P, G, gamma, beta, eps=1e-5):
+        # x flat (N, C, P): each example's group of C // G channels, all P positions,
+        # to mean 0 and variance 1, then each channel's gamma and beta
+        out = [0.0] * len(x)
+        size = C // G * P
+        for n in range(N):
+            for g in range(G):
+                start = (n * C + g * (C // G)) * P
+                vals = x[start:start + size]
+                m = sum(vals) / size
+                v = sum((a - m) ** 2 for a in vals) / size
+                for k in range(size):
+                    c = g * (C // G) + k // P
+                    out[start + k] = (vals[k] - m) / math.sqrt(v + eps) * gamma[c] + beta[c]
+        return out
+
+    random.seed(6)
+    N, C, H, W = 3, 6, 2, 3
+    data = [random.uniform(-2, 2) for _ in range(N * C * H * W)]
+    for G in (1, 2, 3, 6):
+        layer = group_norm(G, C)
+        layer.gamma.data = [random.uniform(0.5, 1.5) for _ in range(C)]
+        layer.beta.data = [random.uniform(-1, 1) for _ in range(C)]
+        out = layer(tensor(data).reshape(N, C, H, W))
+        assert out.shape == (N, C, H, W)
+        want = ref(data, N, C, H * W, G, layer.gamma.data, layer.beta.data)
+        assert all(close(a, b, rel=1e-9, abs_tol=1e-12) for a, b in zip(out.data, want)), G
+
+    # (N, C) with no positions, and (N, C, L)
+    flat = [random.uniform(-1, 1) for _ in range(4 * 6)]
+    assert all(close(a, b) for a, b in zip(group_norm(3, 6)(tensor(flat).reshape(4, 6)).data, ref(flat, 4, 6, 1, 3, [1.0] * 6, [0.0] * 6)))
+    seq = [random.uniform(-1, 1) for _ in range(2 * 4 * 5)]
+    assert all(close(a, b) for a, b in zip(group_norm(2, 4)(tensor(seq).reshape(2, 4, 5)).data, ref(seq, 2, 4, 5, 2, [1.0] * 4, [0.0] * 4)))
+
+    # one group is layer_norm over everything in an example
+    x = tensor(data).reshape(N, C, H, W)
+    one = group_norm(1, C)(x)
+    whole = tensor(data).reshape(N, C * H * W).layer_norm()
+    assert all(close(a, b) for a, b in zip(one.data, whole.data))
+    # an example's output doesn't depend on the rest of the batch
+    alone = group_norm(2, C)(tensor(data[:C * H * W]).reshape(1, C, H, W))
+    assert all(close(a, b) for a, b in zip(alone.data, group_norm(2, C)(x).data[:C * H * W]))
+
+    # grads, to the input and to gamma and beta
+    layer = group_norm(3, C)
+    layer.gamma.data = [random.uniform(0.5, 1.5) for _ in range(C)]
+    small = tensor([random.uniform(-2, 2) for _ in range(2 * C * 2)]).reshape(2, C, 2)
+    weights = tensor([random.uniform(-1, 1) for _ in range(2 * C * 2)]).reshape(2, C, 2)
+    gradcheck(lambda x, g, b: (layer(x) * weights).sum(), small, layer.gamma, layer.beta)
+    assert len(layer.parameters()) == 2
+    assert repr(layer) == "GroupNorm(3, 6, eps=1e-05)"
+
+    for bad in ((4, 6), (0, 6), (2, 0), (2.0, 6), (True, 6)):
+        assert raises(lambda: group_norm(*bad), ValueError), bad
+    assert raises(lambda: group_norm(2, 6)(tensor(data).reshape(N, C * H * W)), ValueError)
+    assert raises(lambda: group_norm(2, 6)(tensor([1.0] * 6)), ValueError)
 
 
 def test_batch_norm():
