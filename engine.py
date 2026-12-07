@@ -1071,6 +1071,43 @@ class tensor:
         out._backward = _backward
         return out
 
+    def prod(self, axis=None, keepdim=False):
+        # multiplies the values together, over everything with axis=None or along one axis.
+        # d out / d x_i is the product of all the other values. dividing out by x_i would give
+        # that, but not when x_i is 0, so backward builds it from two running products
+        # instead: before[k] = x_0 * ... * x_(k-1) and after[k] = x_(k+1) * ... * x_(n-1).
+        # one zero then gives every other position a grad of 0 and the zero's own position
+        # the product of the rest; two zeros give 0 everywhere
+        if axis is None:
+            outer, size, inner = 1, len(self.data), 1
+            shape = (1,) * len(self.shape) if keepdim else ()
+        else:
+            outer, size, inner, shape = self._reduce_layout(axis, keepdim)
+
+        # groups[j] lists the input positions that go into output value j, in order along the axis
+        groups = [[(o * size + k) * inner + r for k in range(size)] for o in range(outer) for r in range(inner)]
+        out_data = []
+        for group in groups:
+            total = 1.0
+            for i in group:
+                total *= self.data[i]
+            out_data.append(total)
+
+        out = tensor(out_data, shape=shape, children=(self,), op='prod')
+
+        def _backward():
+            for j, group in enumerate(groups):
+                before = 1.0
+                after = [1.0] * len(group)
+                for k in reversed(range(len(group) - 1)):
+                    after[k] = after[k + 1] * self.data[group[k + 1]]
+                for k, i in enumerate(group):
+                    self.grad[i] += out.grad[j] * before * after[k]
+                    before *= self.data[i]
+
+        out._backward = _backward
+        return out
+
     def logsumexp(self, axis=None, keepdim=False):
         # log(sum of exp(x)) over one axis, or over everything with axis=None. exp(1000) is
         # already too big for a float, so first take out the largest value m:

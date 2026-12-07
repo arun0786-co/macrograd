@@ -505,6 +505,49 @@ def test_cumsum():
     assert raises(lambda: tensor(3.0).cumsum(0), IndexError)
 
 
+def test_prod():
+    x = tensor([[1.0, 2.0, 3.0], [0.5, -4.0, 1.5]])
+    assert x.prod().data == [math.prod(x.data)] and x.prod().shape == ()
+    assert x.prod(keepdim=True).shape == (1, 1)
+    assert x.prod(axis=1).data == [6.0, -3.0] and x.prod(axis=1).shape == (2,)
+    assert x.prod(axis=0).data == [0.5, -8.0, 4.5]
+    assert x.prod(axis=-1, keepdim=True).shape == (2, 1)
+    for axis in [0, 1, -1]:
+        for keepdim in [False, True]:
+            assert x.prod(axis, keepdim).shape == x.sum(axis, keepdim).shape
+    assert tensor(3.0).prod().data == [3.0]
+
+    random.seed(78)
+    x = rand_shape(2, 3, 4, low=0.5, high=1.5)
+    for axis in [None, 0, 1, 2]:
+        out = x.prod(axis)
+        if axis == 1:
+            expected = [math.prod(x.get_element(a, k, c) for k in range(3)) for a in range(2) for c in range(4)]
+            assert all(close(u, v) for u, v in zip(out.data, expected))
+        r = rand_shape(*out.shape)
+        gradcheck(lambda t: (t.prod(axis) * r).sum(), x)
+    # x used twice: the grads from both add up
+    gradcheck(lambda t: t.prod(axis=0).sum() + t.prod(axis=2).sum(), x)
+    # signs too
+    x = rand_shape(3, 4)
+    gradcheck(lambda t: t.prod(axis=1).sum(), x)
+
+    # each grad is the product of the others, also where a value is 0, which dividing the
+    # product by it would get wrong. one zero: only its own position gets a grad
+    x = tensor([[2.0, 0.0, 3.0, -1.0], [0.0, 5.0, 0.0, 2.0], [1.5, 2.0, 4.0, 0.5]])
+    out = x.prod(axis=1)
+    assert out.data == [0.0, 0.0, 6.0]
+    out.backward()
+    assert x.grad == [0.0, -6.0, 0.0, 0.0,
+                      0.0, 0.0, 0.0, 0.0,
+                      4.0, 3.0, 1.5, 12.0]
+    x = tensor([0.0, 7.0])
+    gradcheck(lambda t: t.prod(), x)
+
+    assert raises(lambda: x.prod(1), IndexError)
+    assert raises(lambda: x.prod(-2), IndexError)
+
+
 def test_logsumexp():
     def ref(values):
         return math.log(math.fsum(math.exp(v) for v in values))
