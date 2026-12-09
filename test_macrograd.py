@@ -428,6 +428,42 @@ def test_transpose():
     gradcheck(lambda m: (m.transpose(0, 2) * weights).sum(), x)
 
 
+def test_permute():
+    x = tensor([float(v) for v in range(24)], shape=(2, 3, 4))
+    y = x.permute(2, 0, 1)
+    assert y.shape == (4, 2, 3)
+    for i in range(2):
+        for j in range(3):
+            for k in range(4):
+                assert y.get_element(k, i, j) == x.get_element(i, j, k)
+    assert x.permute((2, 0, 1)).data == x.permute(-1, 0, -2).data == y.data
+    assert x.permute(0, 1, 2).data == x.data
+    assert y.permute(1, 2, 0).data == x.data
+    assert x.permute(0, 2, 1).data == x.transpose().data
+    assert x.permute(2, 1, 0).data == x.transpose(0, 2).data
+
+    # (B, T, H, d) -> (B, H, T, d), the reorder attention heads need
+    z = tensor([float(v) for v in range(120)], shape=(2, 3, 4, 5))
+    p = z.permute(0, 2, 1, 3)
+    assert p.shape == (2, 4, 3, 5)
+    assert all(p.get_element(b, h, t, e) == z.get_element(b, t, h, e)
+               for b in range(2) for t in range(3) for h in range(4) for e in range(5))
+    assert tensor([1.0, 2.0]).permute(0).data == [1.0, 2.0]
+
+    assert raises(lambda: x.permute(0, 1), ValueError)
+    assert raises(lambda: x.permute(0, 1, 2, 3), ValueError)
+    assert raises(lambda: x.permute(0, 1, 3), IndexError)
+    assert raises(lambda: x.permute(0, 1, -4), IndexError)
+    assert raises(lambda: x.permute(0, 1, 1), ValueError)
+    assert raises(lambda: x.permute(0, 2, -1), ValueError)
+
+    # distinct weights, so a gradient landing in the wrong position would show up
+    weights = tensor([0.5 * v - 3.0 for v in range(24)], shape=(4, 2, 3))
+    gradcheck(lambda m: (m.permute(2, 0, 1) * weights).sum(), x)
+    weights = tensor([0.1 * v - 6.0 for v in range(120)], shape=(5, 2, 4, 3))
+    gradcheck(lambda m: (m.permute(3, 0, 2, 1) * weights).sum() + m.permute(1, 0, 3, 2).sum(), z)
+
+
 def test_sum_over_axis():
     a = tensor([[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]])
     assert a.sum().data == [21.0] and a.sum().shape == ()
