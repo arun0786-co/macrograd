@@ -545,6 +545,39 @@ class tensor:
         out._backward = _backward
         return out
 
+    def permute(self, *dims):
+        # puts all dims in a new order at once: output dim k is input dim dims[k], so
+        # (B, T, H, d).permute(0, 2, 1, 3) gives (B, H, T, d). accepts x.permute(1, 0) or
+        # x.permute((1, 0)). like transpose, the values are written out in the new order
+        # and backward sends each grad straight back to the position it came from.
+        if len(dims) == 1 and isinstance(dims[0], (tuple, list)):
+            dims = tuple(dims[0])
+        n = len(self.shape)
+        if len(dims) != n:
+            raise ValueError(f"permute needs {n} dims for shape {self.shape}, got {dims}")
+        for d in dims:
+            if not -n <= d < n:
+                raise IndexError(f"Dim {d} out of range for shape {self.shape}")
+        dims = tuple(d % n for d in dims)
+        if len(set(dims)) != n:
+            raise ValueError(f"Dims {dims} repeat a dim")
+
+        shape = tuple(self.shape[d] for d in dims)
+        out_strides = self._compute_strides(shape)
+        # one step along output dim k is one step along input dim dims[k]
+        steps = [self.strides[d] for d in dims]
+        src = [sum((i // s) % size * t for s, size, t in zip(out_strides, shape, steps))
+               for i in range(len(self.data))]
+
+        out = tensor([self.data[j] for j in src], shape=shape, children=(self,), op='permute')
+
+        def _backward():
+            for i, j in enumerate(src):
+                self.grad[j] += out.grad[i]
+
+        out._backward = _backward
+        return out
+
     def __getitem__(self, key):
         # one entry per dim, starting from the left; dims without an entry are kept whole.
         #   an int picks one position and drops that dim:   x[1], x[-1], x[0, 2]
