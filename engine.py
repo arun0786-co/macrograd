@@ -449,6 +449,31 @@ class tensor:
             size *= d
         return self.reshape(self.shape[:start_dim] + (size,))
 
+    def squeeze(self, axis=None):
+        # drops dims of size 1: all of them, or only the ones in axis (an int or a tuple).
+        # as in pytorch, a dim in axis that isn't size 1 stays. it is a reshape, so the
+        # values keep their order
+        n = len(self.shape)
+        if axis is None:
+            axes = range(n)
+        else:
+            axes = axis if isinstance(axis, (tuple, list)) else (axis,)
+            for d in axes:
+                if not -n <= d < n:
+                    raise IndexError(f"Dim {d} out of range for shape {self.shape}")
+            axes = [d % n for d in axes]
+        drop = {d for d in axes if self.shape[d] == 1}
+        return self.reshape(tuple(size for d, size in enumerate(self.shape) if d not in drop))
+
+    def unsqueeze(self, axis):
+        # puts a new dim of size 1 at axis, so (3, 4).unsqueeze(0) is (1, 3, 4) and
+        # unsqueeze(-1) is (3, 4, 1). a negative axis counts from the end of the new shape
+        n = len(self.shape)
+        if not -n - 1 <= axis <= n:
+            raise IndexError(f"Dim {axis} out of range for a new dim in shape {self.shape}")
+        axis %= n + 1
+        return self.reshape(self.shape[:axis] + (1,) + self.shape[axis:])
+
     def backward(self):
         # iterative post-order walk, so deep graphs don't hit python's recursion limit
         topo = []

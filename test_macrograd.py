@@ -394,6 +394,41 @@ def test_reshape():
     gradcheck(lambda x: (x.reshape(3, 2) @ w).sum() + (x.reshape(-1) * weights).sum(), a)
 
 
+def test_squeeze_and_unsqueeze():
+    x = tensor([float(v) for v in range(6)], shape=(1, 2, 1, 3, 1))
+    assert x.squeeze().shape == (2, 3) and x.squeeze().data == x.data
+    assert x.squeeze(0).shape == (2, 1, 3, 1)
+    assert x.squeeze(-1).shape == (1, 2, 1, 3)
+    assert x.squeeze((0, 2)).shape == x.squeeze([2, -5]).shape == (2, 3, 1)
+    assert x.squeeze((2, 2)).shape == (1, 2, 3, 1)
+    # a dim that isn't size 1 stays, as in pytorch
+    assert x.squeeze(1).shape == x.shape and x.squeeze((1, 4)).shape == (1, 2, 1, 3)
+    assert tensor([[5.0]]).squeeze().shape == () and tensor([[5.0]]).squeeze().data == [5.0]
+    assert tensor([1.0, 2.0]).squeeze().shape == (2,)
+    assert raises(lambda: x.squeeze(5), IndexError)
+    assert raises(lambda: x.squeeze((0, -6)), IndexError)
+
+    a = tensor([[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]])
+    assert a.unsqueeze(0).shape == (1, 2, 3) and a.unsqueeze(0).data == a.data
+    assert a.unsqueeze(1).shape == (2, 1, 3)
+    assert a.unsqueeze(2).shape == a.unsqueeze(-1).shape == (2, 3, 1)
+    assert a.unsqueeze(-3).shape == (1, 2, 3)
+    assert a.unsqueeze(-2).shape == (2, 1, 3)
+    assert tensor([5.0]).reshape(()).unsqueeze(0).shape == (1,)
+    assert raises(lambda: a.unsqueeze(3), IndexError)
+    assert raises(lambda: a.unsqueeze(-4), IndexError)
+    assert a.unsqueeze(1).squeeze(1).shape == a.shape
+
+    # unsqueeze then broadcast: every row of a minus its own mean
+    centered = a - a.mean(axis=1).unsqueeze(1)
+    assert centered.data == [-1.0, 0.0, 1.0, -1.0, 0.0, 1.0]
+
+    weights = tensor([0.5, -1.0, 2.0, 3.0, -0.7, 1.5], shape=(2, 1, 3))
+    gradcheck(lambda m: (m.unsqueeze(1) * weights).sum() + (m.unsqueeze(-1).squeeze() * m).sum(), a)
+    weights = tensor([0.5 * v - 1.0 for v in range(6)], shape=(2, 3))
+    gradcheck(lambda m: (m.squeeze() * weights).sum() + m.squeeze(0).sum(), x)
+
+
 def test_transpose():
     a = tensor([[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]])
     t = a.transpose()
