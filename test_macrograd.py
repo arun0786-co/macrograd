@@ -1056,6 +1056,54 @@ def test_roll():
         assert raises(lambda: row.roll(1, axis=axis), ValueError), axis
 
 
+def test_flip():
+    row = tensor([1.0, 2.0, 3.0, 4.0])
+    assert row.flip(0).data == [4.0, 3.0, 2.0, 1.0]
+    assert row.flip(-1).data == row.flip((0,)).data == row.flip([0]).data
+    assert row.flip(0).flip(0).data == row.data
+    # no dims leaves the values as they are
+    assert row.flip().data == row.data
+
+    m = tensor([[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]])
+    assert m.flip(0).data == [4.0, 5.0, 6.0, 1.0, 2.0, 3.0]
+    assert m.flip(1).data == [3.0, 2.0, 1.0, 6.0, 5.0, 4.0]
+    # both dims is half a turn: the flat values come out backwards
+    assert m.flip(0, 1).data == m.flip((1, 0)).data == m.data[::-1]
+
+    # 3-d against reversing each index by hand, for every set of dims
+    cube = tensor([[[float(100 * i + 10 * j + k) for k in range(4)] for j in range(3)] for i in range(2)])
+    for dims in ((), (0,), (1,), (2,), (0, 1), (0, 2), (1, 2), (0, 1, 2), (-1, 0)):
+        out = cube.flip(dims)
+        assert out.shape == cube.shape
+        flipped = {d % 3 for d in dims}
+        for i in range(2):
+            for j in range(3):
+                for k in range(4):
+                    idx = [i, j, k]
+                    for d in flipped:
+                        idx[d] = cube.shape[d] - 1 - idx[d]
+                    assert out.get_element(i, j, k) == cube.get_element(*idx), (dims, i, j, k)
+
+    # a size-1 dim and a scalar have nothing to reverse
+    col = tensor([[1.0], [2.0]])
+    assert col.flip(1).data == col.data
+    assert tensor(5.0).flip().data == [5.0]
+
+    assert raises(lambda: m.flip(2), IndexError)
+    assert raises(lambda: m.flip(-3), IndexError)
+    assert raises(lambda: m.flip(0, 0), ValueError)
+    assert raises(lambda: m.flip(1, -1), ValueError)
+
+    # backward reverses the grad the same way
+    a = tensor([[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]])
+    weights = tensor([[10.0, 20.0, 30.0], [40.0, 50.0, 60.0]])
+    (a.flip(1) * weights).sum().backward()
+    assert a.grad == [30.0, 20.0, 10.0, 60.0, 50.0, 40.0]
+    # distinct weights, so a gradient landing in the wrong position would show up
+    weights = tensor([0.5 * v - 6.0 for v in range(24)], shape=(2, 3, 4))
+    gradcheck(lambda c: (c.flip(0, 2) * weights).sum() + (c.flip(1) * c).sum(), cube)
+
+
 def test_tril_triu():
     x = tensor([[1.0, 2.0, 3.0], [4.0, 5.0, 6.0], [7.0, 8.0, 9.0]])
     assert x.tril().data == [1.0, 0.0, 0.0, 4.0, 5.0, 0.0, 7.0, 8.0, 9.0]
