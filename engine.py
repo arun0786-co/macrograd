@@ -645,6 +645,40 @@ class tensor:
         out._backward = _backward
         return out
 
+    def split(self, split_size, axis=0):
+        # cuts x into pieces along an axis and returns them as a tuple. an int gives pieces
+        # of that size, the last one smaller if it doesn't divide the axis; a list gives the
+        # size of each piece, and they must add up to the axis. each piece is a slice
+        # x[:, a:b], so its values and grads come from __getitem__, and concat(pieces, axis)
+        # gives x back
+        n = len(self.shape)
+        if not -n <= axis < n:
+            raise IndexError(f"Axis {axis} out of range for shape {self.shape}")
+        axis %= n
+        size = self.shape[axis]
+        if isinstance(split_size, (tuple, list)):
+            sizes = list(split_size)
+            if any(s < 0 for s in sizes) or sum(sizes) != size:
+                raise ValueError(f"split sizes {split_size} must be >= 0 and add up to {size}")
+        else:
+            if split_size < 1:
+                raise ValueError(f"split size must be at least 1, got {split_size}")
+            sizes = [min(split_size, size - a) for a in range(0, size, split_size)]
+
+        pieces, start = [], 0
+        for s in sizes:
+            pieces.append(self[(slice(None),) * axis + (slice(start, start + s),)])
+            start += s
+        return tuple(pieces)
+
+    def chunk(self, chunks, axis=0):
+        # splits into at most `chunks` pieces: each has ceil(size / chunks) values along
+        # the axis and the last one gets what's left, as in pytorch. so 6 values in 3 chunks
+        # are pieces of 2, and 6 values in 4 chunks are 3 pieces of 2
+        if chunks < 1:
+            raise ValueError(f"chunks must be at least 1, got {chunks}")
+        return self.split(-(-self.shape[axis] // chunks), axis)
+
     def gather(self, axis, index):
         # picks values along one axis by position, a separate choice at every spot of the
         # other axes. index has as many dims as x, the same size as x in every dim but axis,

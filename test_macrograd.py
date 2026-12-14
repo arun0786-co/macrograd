@@ -1384,6 +1384,60 @@ def test_stack():
     assert raises(lambda: stack([a, b], axis=-4), IndexError)
 
 
+def test_split_and_chunk():
+    row = tensor([1.0, 2.0, 3.0, 4.0, 5.0])
+    assert [p.data for p in row.split(2)] == [[1.0, 2.0], [3.0, 4.0], [5.0]]
+    assert [p.data for p in row.split(5)] == [row.data] == [p.data for p in row.split(9)]
+    assert [p.data for p in row.split([1, 4])] == [[1.0], [2.0, 3.0, 4.0, 5.0]]
+    assert [p.data for p in row.split((3, 0, 2))] == [[1.0, 2.0, 3.0], [], [4.0, 5.0]]
+    assert isinstance(row.split(2), tuple)
+
+    # 3-d along each axis: the pieces have the right shapes and concat gives x back
+    x = tensor([float(v) for v in range(60)], shape=(3, 4, 5))
+    for axis, size, shapes in ((0, 2, [(2, 4, 5), (1, 4, 5)]),
+                               (1, 3, [(3, 3, 5), (3, 1, 5)]),
+                               (2, [1, 3, 1], [(3, 4, 1), (3, 4, 3), (3, 4, 1)]),
+                               (-1, 2, [(3, 4, 2), (3, 4, 2), (3, 4, 1)]),
+                               (-3, [3], [(3, 4, 5)])):
+        pieces = x.split(size, axis)
+        assert [p.shape for p in pieces] == shapes, (axis, size)
+        assert concat(pieces, axis).data == x.data
+    a, b = x.split([2, 2], axis=1)
+    assert a.data == x[:, :2].data and b.data == x[:, 2:].data
+
+    # chunk: pieces of ceil(size / chunks), so there can be fewer than chunks
+    six = tensor([float(v) for v in range(6)])
+    assert [len(p.data) for p in six.chunk(3)] == [2, 2, 2]
+    assert [len(p.data) for p in six.chunk(4)] == [2, 2, 2]
+    assert [len(p.data) for p in six.chunk(5)] == [2, 2, 2]
+    assert [len(p.data) for p in six.chunk(6)] == [1] * 6
+    assert [len(p.data) for p in six.chunk(10)] == [1] * 6
+    assert [len(p.data) for p in tensor([0.0] * 7).chunk(3)] == [3, 3, 1]
+    assert [p.shape for p in x.chunk(2, axis=-1)] == [(3, 4, 3), (3, 4, 2)]
+    # the q, k, v split of one big projection
+    qkv = tensor([float(v) for v in range(18)], shape=(2, 9))
+    q, k, v = qkv.chunk(3, axis=-1)
+    assert q.data == qkv[:, 0:3].data and k.data == qkv[:, 3:6].data and v.data == qkv[:, 6:9].data
+
+    for bad in (0, -1):
+        assert raises(lambda: row.split(bad), ValueError), bad
+        assert raises(lambda: row.chunk(bad), ValueError), bad
+    for bad in ([2, 2], [2, 4], [6, -1]):
+        assert raises(lambda: row.split(bad), ValueError), bad
+    for axis in (3, -4):
+        assert raises(lambda: x.split(2, axis), IndexError), axis
+        assert raises(lambda: x.chunk(2, axis), IndexError), axis
+
+    # backward: each piece sends its grad back to its own slice
+    m = tensor([[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]])
+    p, r = m.split([1, 2], axis=1)
+    ((p * 10.0).sum() + (r * tensor([1.0, 2.0])).sum()).backward()
+    assert m.grad == [10.0, 1.0, 2.0, 10.0, 1.0, 2.0]
+    # distinct weights, so a gradient landing in the wrong position would show up
+    w = [tensor([0.5 * v - 3.0 for v in range(3 * 4 * s)], shape=(3, 4, s)) for s in (2, 2, 1)]
+    gradcheck(lambda t: sum(((piece * wi).sum() for piece, wi in zip(t.chunk(3, axis=2), w)), tensor(0.0)), x)
+
+
 def test_log_softmax():
     logits = [[1.0, 2.0, 3.0], [1000.0, 0.0, -1000.0], [-5.0, -5.0, -5.0]]
     out = tensor(logits).log_softmax()
