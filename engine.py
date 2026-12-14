@@ -831,6 +831,39 @@ class tensor:
         out._backward = _backward
         return out
 
+    def flip(self, *dims):
+        # reverses the order of the values along each dim given: [1, 2, 3].flip(0) is
+        # [3, 2, 1], and flipping both dims of a matrix turns it half a turn. accepts
+        # x.flip(0, 1) or x.flip((0, 1)). index k along a flipped dim of size n comes from
+        # n - 1 - k, so every value moves to one spot and backward sends its grad back
+        if len(dims) == 1 and isinstance(dims[0], (tuple, list)):
+            dims = tuple(dims[0])
+        n = len(self.shape)
+        for d in dims:
+            if not -n <= d < n:
+                raise IndexError(f"Dim {d} out of range for shape {self.shape}")
+        dims = [d % n for d in dims]
+        if len(set(dims)) != len(dims):
+            raise ValueError(f"Dims {tuple(dims)} repeat a dim")
+
+        # going from k to n - 1 - k changes the flat index by (n - 1 - 2k) * stride
+        src = []
+        for i in range(len(self.data)):
+            j = i
+            for d in dims:
+                size, stride = self.shape[d], self.strides[d]
+                j += (size - 1 - 2 * ((i // stride) % size)) * stride
+            src.append(j)
+
+        out = tensor([self.data[j] for j in src], shape=self.shape, children=(self,), op='flip')
+
+        def _backward():
+            for i, j in enumerate(src):
+                self.grad[j] += out.grad[i]
+
+        out._backward = _backward
+        return out
+
     def _triangle(self, k, lower):
         # keeps the values on and below (lower) or on and above (upper) diagonal k of the
         # last two dims, and sets the rest to 0. a value at row i, column j is on diagonal
