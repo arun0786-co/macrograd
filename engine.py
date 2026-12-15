@@ -946,6 +946,19 @@ class tensor:
 
         out._backward = _backward
         return out
+
+    def abs(self):
+        # |x|, with slope -1 left of 0 and 1 right of it. at 0 there is no single slope and
+        # the grad is 0, as in pytorch
+        out = tensor([abs(x) for x in self.data], shape=self.shape, children=(self,), op='abs')
+
+        def _backward():
+            for i, x in enumerate(self.data):
+                if x != 0:
+                    self.grad[i] += (1.0 if x > 0 else -1.0) * out.grad[i]
+
+        out._backward = _backward
+        return out
     
     def __neg__(self): 
         return self * -1.0
@@ -1529,6 +1542,16 @@ class tensor:
         
         out._backward = _backward
         return out
+
+    def l1_loss(self, target):
+        # the mean absolute error, mean(|self - target|). every value pushes with a grad of
+        # the same size, 1 / n, however far off it is, so outliers count for less than with
+        # mse_loss, but the steps don't shrink near the target (huber_loss mixes the two).
+        # built from abs and mean, so the grads come from them, and unlike mse_loss the
+        # target gets a grad too, the opposite of self's
+        if self.shape != target.shape:
+            raise ValueError(f"Shape mismatch in l1_loss: {self.shape} vs {target.shape}")
+        return (self - target).abs().mean()
     
     def huber_loss(self, target, delta=1.0):
         # squared error for small errors, absolute error for big ones (Huber, 1964). with
