@@ -1971,6 +1971,75 @@ def cosine_similarity(a, b, axis=-1, eps=1e-8):
     return dot / lengths2.clamp(min=eps * eps) ** 0.5
 
 
+def einsum(equation, *tensors):
+    # sums products of values over named dims, one letter per dim:
+    #   "ij,jk->ik" matmul         "bij,bjk->bik" batched matmul   "ij->ji" transpose
+    #   "i,i->" dot product        "i,j->ij" outer product         "ij->i" row sums
+    #   "ii->i" the diagonal       "ii->" the trace
+    # the letters after -> are the output dims in that order, and every other letter is
+    # summed over. without ->, the output is the letters that appear once, in alphabetical
+    # order, as in numpy and pytorch. a letter twice in one operand walks its diagonal.
+    # pytorch's ... for "the other dims" isn't supported.
+    # each output value is a sum of products, one for each setting of the summed letters,
+    # so backward gives each factor out.grad times the product of the other factors
+    equation = equation.replace(" ", "")
+    lhs, arrow, rhs = equation.partition("->")
+    inputs = lhs.split(",")
+    if len(inputs) != len(tensors):
+        raise ValueError(f"einsum {equation!r} has {len(inputs)} operands, got {len(tensors)} tensors")
+    sizes = {}
+    for letters, t in zip(inputs, tensors):
+        if not all(c.isalpha() for c in letters) or len(letters) != len(t.shape):
+            raise ValueError(f"einsum operand {letters!r} doesn't fit shape {t.shape}")
+        for c, n in zip(letters, t.shape):
+            if sizes.setdefault(c, n) != n:
+                raise ValueError(f"einsum letter {c!r} has sizes {sizes[c]} and {n}")
+    if arrow:
+        if not all(c in sizes for c in rhs) or len(set(rhs)) != len(rhs):
+            raise ValueError(f"einsum output {rhs!r} must use input letters, each at most once")
+        out_letters = rhs
+    else:
+        out_letters = "".join(sorted(c for c in sizes if lhs.count(c) == 1))
+    summed = [c for c in sizes if c not in out_letters]
+
+    # walk every setting of the letters, output letters first, keeping each tensor's
+    # position. a letter's step in a tensor is the sum of the strides of its dims with
+    # that letter, so a letter used twice moves along the diagonal
+    pos = [[0] * len(tensors)]
+    for c in list(out_letters) + summed:
+        steps = [sum(s for d, s in zip(letters, t.strides) if d == c) for letters, t in zip(inputs, tensors)]
+        pos = [[p + k * s for p, s in zip(ps, steps)] for ps in pos for k in range(sizes[c])]
+    # settings are in order, so setting i adds to output value i // per_out
+    per_out = 1
+    for c in summed:
+        per_out *= sizes[c]
+    out_shape = tuple(sizes[c] for c in out_letters)
+    n_out = 1
+    for n in out_shape:
+        n_out *= n
+    out_data = [0.0] * n_out
+    for i, ps in enumerate(pos):
+        v = 1.0
+        for t, p in zip(tensors, ps):
+            v *= t.data[p]
+        out_data[i // per_out] += v
+
+    out = tensor(out_data, shape=out_shape, children=tensors, op='einsum')
+
+    def _backward():
+        for i, ps in enumerate(pos):
+            g = out.grad[i // per_out]
+            for a, (t, p) in enumerate(zip(tensors, ps)):
+                rest = g
+                for b, (u, q) in enumerate(zip(tensors, ps)):
+                    if b != a:
+                        rest *= u.data[q]
+                t.grad[p] += rest
+
+    out._backward = _backward
+    return out
+
+
 class no_grad:
     # runs ops without recording the graph:
     #   with no_grad():

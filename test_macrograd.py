@@ -6,7 +6,7 @@ import random
 import tempfile
 import weakref
 
-from engine import tensor, concat, cosine_similarity, gradcheck, no_grad, is_grad_enabled, one_hot, stack, where
+from engine import tensor, concat, cosine_similarity, einsum, gradcheck, no_grad, is_grad_enabled, one_hot, stack, where
 from nn import MLP, avg_pool2d, batch_norm, conv2d, dropout, embedding, flatten, group_norm, gru_cell, layer_norm, linear, lstm_cell, max_pool2d, module, multi_head_attention, rms_norm, rnn_cell, sequential, swiglu, transformer_block
 from nn import xavier_uniform, xavier_normal, kaiming_uniform, kaiming_normal, scaled_dot_product_attention, sample, sinusoidal_positions, rotary_embedding
 from optim import SGD, Adagrad, RMSprop, Adam, AdamW, Lion, EMA, clip_grad_norm, StepLR, CosineAnnealingLR, LinearWarmup, ReduceLROnPlateau
@@ -982,6 +982,75 @@ def test_cosine_similarity():
 
     assert raises_with(lambda: cosine_similarity(a, b, eps=0.0), ValueError, "eps")
     assert raises(lambda: cosine_similarity(a, tensor([1.0, 2.0])), ValueError)
+
+
+def test_einsum():
+    def same(u, v):
+        return u.shape == v.shape and all(close(p, q) for p, q in zip(u.data, v.data))
+
+    random.seed(85)
+    a, b, c = rand_shape(2, 3), rand_shape(3, 4), rand_shape(4, 2)
+    x, y = rand_shape(3), rand_shape(4)
+    sq = rand_shape(3, 3)
+    p, q = rand_shape(2, 3, 4), rand_shape(2, 4, 5)
+
+    # against the ops macrograd already has
+    assert same(einsum("ij,jk->ik", a, b), a @ b)
+    assert same(einsum("ij, jk -> ik", a, b), a @ b)
+    assert same(einsum("bij,bjk->bik", p, q), p @ q)
+    assert same(einsum("ij,jk,kl->il", a, b, c), a @ b @ c)
+    assert einsum("ij->ji", a).data == a.transpose().data
+    assert einsum("ijk->kij", p).data == p.permute(2, 0, 1).data
+    assert same(einsum("ij->i", a), a.sum(axis=1)) and same(einsum("ij->j", a), a.sum(axis=0))
+    assert same(einsum("ij->", a), a.sum()) and einsum("ij->", a).shape == ()
+    assert same(einsum("i,i->", x, x), (x * x).sum())
+    assert same(einsum("i,j->ij", x, y), x.reshape(3, 1) * y.reshape(1, 4))
+    assert same(einsum("ij,ij->ij", a, a), a * a)
+    assert same(einsum(",i->i", tensor(2.0), x), x * 2.0)
+    # i, j, k and the bilinear form x^T sq x
+    assert close(einsum("i,ij,j->", x, sq, x).data[0],
+                 math.fsum(x.data[i] * sq.get_element(i, j) * x.data[j] for i in range(3) for j in range(3)))
+
+    # a letter twice in one operand walks the diagonal
+    assert einsum("ii->i", sq).data == [sq.get_element(i, i) for i in range(3)]
+    assert close(einsum("ii->", sq).data[0], math.fsum(sq.get_element(i, i) for i in range(3)))
+    assert same(einsum("ii,i->i", sq, x), einsum("ii->i", sq) * x)
+
+    # without ->, the output is the letters used once, in alphabetical order
+    assert same(einsum("ij,jk", a, b), a @ b)
+    assert einsum("ba", a).data == a.transpose().data
+    assert same(einsum("i,i", x, x), (x * x).sum())
+    assert same(einsum("ii", sq), einsum("ii->", sq))
+    assert einsum("ij", a).data == a.data
+
+    for args in (("ij,jk->ij", a),                   # 2 operands, 1 tensor
+                 ("ij->ij", a, b),                   # 1 operand, 2 tensors
+                 ("ijk->i", a),                      # 3 letters for 2 dims
+                 ("ij,jk->ik", a, a),                # j is 3 in a and 2 in a
+                 ("ij->k", a),                       # k isn't an input letter
+                 ("ij->ii", sq),                     # an output letter twice
+                 ("...j->j", a),                     # no ellipsis
+                 ("i1->i", a)):
+        assert raises(lambda: einsum(*args), ValueError), args[0]
+
+    # backward: the same tensor twice gets both grads
+    v = tensor([1.0, 2.0, 3.0])
+    einsum("i,i->", v, v).backward()
+    assert v.grad == [2.0, 4.0, 6.0]
+    # the trace sends 1 to each diagonal value and nothing elsewhere
+    m = tensor([[1.0, 2.0], [3.0, 4.0]])
+    einsum("ii->", m).backward()
+    assert m.grad == [1.0, 0.0, 0.0, 1.0]
+
+    # distinct weights, so a gradient landing in the wrong position would show up
+    w = tensor([0.5 * v - 2.0 for v in range(8)], shape=(2, 4))
+    gradcheck(lambda s, t: (einsum("ij,jk->ik", s, t) * w).sum(), a, b)
+    w = tensor([0.3 * v - 1.0 for v in range(4)], shape=(2, 2))
+    gradcheck(lambda s, t, u: (einsum("ij,jk,kl->il", s, t, u) * w).sum(), a, b, c)
+    w = tensor([0.2 * v - 3.0 for v in range(30)], shape=(2, 5, 3))
+    gradcheck(lambda s, t: (einsum("bij,bjk->bki", s, t) * w).sum(), p, q)
+    gradcheck(lambda s, t: einsum("i,ij,j->", t, s, t), sq, x)
+    gradcheck(lambda s: (einsum("ii->i", s) * x).sum() + einsum("ii", s), sq)
 
 
 def test_getitem():
