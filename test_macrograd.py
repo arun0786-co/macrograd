@@ -709,6 +709,48 @@ def test_full_broadcasting():
     gradcheck(lambda a: (a.expand((2, 3, 4)) * weights).sum(), tensor([[0.5], [-1.0], [2.0]]))
 
 
+def test_repeat():
+    row = tensor([1.0, 2.0])
+    assert row.repeat(3).data == [1.0, 2.0] * 3 and row.repeat(3).shape == (6,)
+    assert row.repeat(1).data == row.data
+    # extra sizes add dims on the left
+    assert row.repeat(2, 1).shape == (2, 2) and row.repeat(2, 1).data == [1.0, 2.0, 1.0, 2.0]
+    assert row.repeat(2, 3).shape == (2, 6) and row.repeat((2, 3)).data == [1.0, 2.0] * 6
+    assert row.repeat(1, 1, 2).shape == (1, 1, 4)
+
+    m = tensor([[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]])
+    assert m.repeat(2, 1).data == concat([m, m]).data
+    assert m.repeat(1, 2).data == concat([m, m], axis=1).data
+    assert m.repeat(1, 1).data == m.data
+    # a size-1 dim repeated is what expand does
+    col = tensor([[1.0], [2.0]])
+    assert col.repeat(1, 3).data == col.expand((2, 3)).data
+    assert tensor(5.0).repeat(4).data == [5.0] * 4 and tensor(5.0).repeat(2, 2).shape == (2, 2)
+    # 0 copies is an empty tensor
+    assert m.repeat(0, 1).shape == (0, 3) and m.repeat(0, 1).data == []
+
+    # 3-d with a new dim, against taking every index mod the input's size by hand
+    x = tensor([float(v) for v in range(12)], shape=(2, 3, 2))
+    out = x.repeat(2, 3, 1, 2)
+    assert out.shape == (2, 6, 3, 4)
+    for a in range(2):
+        for i in range(6):
+            for j in range(3):
+                for k in range(4):
+                    assert out.get_element(a, i, j, k) == x.get_element(i % 2, j % 3, k % 2), (a, i, j, k)
+
+    for bad in ((2,), (2, -1), (0, -1)):
+        assert raises_with(lambda: m.repeat(*bad), ValueError, "repeat needs"), bad
+
+    # backward adds the grads of all the copies
+    a = tensor([1.0, 2.0, 3.0])
+    (a.repeat(2) * tensor([1.0, 2.0, 3.0, 10.0, 20.0, 30.0])).sum().backward()
+    assert a.grad == [11.0, 22.0, 33.0]
+    # distinct weights, so a grad added to the wrong value would show up
+    weights = tensor([0.1 * v - 7.0 for v in range(144)], shape=(2, 6, 3, 4))
+    gradcheck(lambda t: (t.repeat(2, 3, 1, 2) * weights).sum(), x)
+
+
 def test_mean_and_var_over_axis():
     a = tensor([[1.0, 2.0, 6.0], [4.0, 4.0, 4.0]])
     assert close(a.mean().data[0], 21.0 / 6)

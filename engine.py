@@ -791,6 +791,33 @@ class tensor:
         out._backward = _backward
         return out
 
+    def repeat(self, *sizes):
+        # tiles x: sizes[k] copies along dim k, so [1, 2].repeat(3) is [1, 2, 1, 2, 1, 2] and
+        # a (2, 3) matrix .repeat(2, 1) is (4, 3), the matrix stacked on itself. extra sizes
+        # add new dims on the left, as in pytorch, so [1, 2].repeat(2, 1) is [[1, 2], [1, 2]].
+        # unlike expand, it copies dims of any size. output index k along a dim of size n
+        # copies index k mod n, so backward adds the grads of all the copies into one value
+        if len(sizes) == 1 and isinstance(sizes[0], (tuple, list)):
+            sizes = tuple(sizes[0])
+        extra = len(sizes) - len(self.shape)
+        if extra < 0 or any(r < 0 for r in sizes):
+            raise ValueError(f"repeat needs at least {len(self.shape)} sizes, all >= 0, for shape {self.shape}, got {sizes}")
+        shape = (1,) * extra + self.shape
+        strides = (0,) * extra + self.strides
+        src = [0]
+        for n, stride, r in zip(shape, strides, sizes):
+            src = [j + (k % n) * stride for j in src for k in range(n * r)]
+
+        out_shape = tuple(n * r for n, r in zip(shape, sizes))
+        out = tensor([self.data[j] for j in src], shape=out_shape, children=(self,), op='repeat')
+
+        def _backward():
+            for i, j in enumerate(src):
+                self.grad[j] += out.grad[i]
+
+        out._backward = _backward
+        return out
+
     def pad(self, widths, value=0.0):
         # puts a border of value around the tensor. widths has one (before, after) pair for
         # each of the last len(widths) dims, so for images (N, C, H, W)
