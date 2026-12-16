@@ -679,6 +679,30 @@ class tensor:
             raise ValueError(f"chunks must be at least 1, got {chunks}")
         return self.split(-(-self.shape[axis] // chunks), axis)
 
+    def _positions_along(self, axis, index, op):
+        # for gather and scatter_add: index has as many dims as x, the same size as x in
+        # every dim but axis, and holds positions 0..size-1 along axis. returns index as a
+        # tensor and, for each of its values, the position in x it points to
+        if not isinstance(index, tensor):
+            index = tensor(index)
+        outer, size, inner, _ = self._reduce_layout(axis, keepdim=True)
+        axis = axis % len(self.shape)
+        if len(index.shape) != len(self.shape) or any(
+                d != axis and index.shape[d] != self.shape[d] for d in range(len(self.shape))):
+            raise ValueError(f"{op} needs an index shaped like {self.shape} in every dim but {axis}, got {index.shape}")
+
+        # index is laid out as [outer][picks][inner], x as [outer][size][inner]
+        picks = index.shape[axis]
+        positions = []
+        for i, k in enumerate(index.data):
+            if isinstance(k, bool) or not (isinstance(k, int) or (isinstance(k, float) and k.is_integer())):
+                raise TypeError(f"{op} needs whole-number positions, got {k!r}")
+            if not 0 <= k < size:
+                raise IndexError(f"{op} position {k} out of range for size {size}")
+            o, r = i // (picks * inner), i % inner
+            positions.append((o * size + int(k)) * inner + r)
+        return index, positions
+
     def gather(self, axis, index):
         # picks values along one axis by position, a separate choice at every spot of the
         # other axes. index has as many dims as x, the same size as x in every dim but axis,
@@ -690,26 +714,7 @@ class tensor:
         # the same positions for every row; gather lets each row pick its own.
         # every output value is a copy of one input value, so backward adds each grad back to
         # where it came from, twice if a position was picked twice. index gets no grad
-        if not isinstance(index, tensor):
-            index = tensor(index)
-        outer, size, inner, _ = self._reduce_layout(axis, keepdim=True)
-        axis = axis % len(self.shape)
-        if len(index.shape) != len(self.shape) or any(
-                d != axis and index.shape[d] != self.shape[d] for d in range(len(self.shape))):
-            raise ValueError(f"gather needs an index shaped like {self.shape} in every dim but {axis}, got {index.shape}")
-
-        # index and out are laid out as [outer][picks][inner], x as [outer][size][inner].
-        # src[i] is the position in x that output value i is copied from
-        picks = index.shape[axis]
-        src = []
-        for i, k in enumerate(index.data):
-            if isinstance(k, bool) or not (isinstance(k, int) or (isinstance(k, float) and k.is_integer())):
-                raise TypeError(f"gather needs whole-number positions, got {k!r}")
-            if not 0 <= k < size:
-                raise IndexError(f"gather position {k} out of range for size {size}")
-            o, r = i // (picks * inner), i % inner
-            src.append((o * size + int(k)) * inner + r)
-
+        index, src = self._positions_along(axis, index, 'gather')
         out = tensor([self.data[j] for j in src], shape=index.shape, children=(self,), op='gather')
 
         def _backward():
