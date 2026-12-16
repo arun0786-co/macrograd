@@ -1359,6 +1359,69 @@ def test_gather():
     assert raises(lambda: a.gather(2, [[0], [0]]), IndexError)
 
 
+def test_scatter_add():
+    # by hand: along axis 1 each row sends its values to its own columns, along axis 0
+    # each column to its own rows, and values sent to the same spot both add in
+    a = tensor([[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]])
+    s = tensor([[10.0, 20.0], [30.0, 40.0]])
+    out = a.scatter_add(1, [[2, 0], [1, 1]], s)
+    assert out.shape == (2, 3) and out.data == [21.0, 2.0, 13.0, 4.0, 75.0, 6.0]
+    assert a.data == [1.0, 2.0, 3.0, 4.0, 5.0, 6.0]
+    out = a.scatter_add(0, [[1, 0, 1]], tensor([[10.0, 20.0, 30.0]]))
+    assert out.data == [1.0, 22.0, 3.0, 14.0, 5.0, 36.0]
+    assert a.scatter_add(-1, tensor([[2.0], [0.0]]), tensor([[1.0], [1.0]])).data == [1.0, 2.0, 4.0, 5.0, 5.0, 6.0]
+
+    # 3-d, against adding each value in by hand
+    random.seed(86)
+    x = rand_shape(2, 3, 4)
+    for axis in [0, 1, 2]:
+        shape = [2, 3, 4]
+        shape[axis] = 5
+        n = shape[0] * shape[1] * shape[2]
+        index = tensor([random.randrange(x.shape[axis]) for _ in range(n)], shape=shape)
+        src = rand_shape(*shape)
+        out = x.scatter_add(axis, index, src)
+        expected = list(x.data)
+        for i in range(shape[0]):
+            for j in range(shape[1]):
+                for k in range(shape[2]):
+                    spot = [i, j, k]
+                    spot[axis] = index.get_element(i, j, k)
+                    expected[sum(p * st for p, st in zip(spot, x.strides))] += src.get_element(i, j, k)
+        assert out.shape == x.shape and all(close(p, q) for p, q in zip(out.data, expected))
+        # gather is its transpose: <scatter_add(0, index, src), y> = <src, y.gather(index)>
+        y = rand_shape(2, 3, 4)
+        zeros = tensor([0.0] * 24, shape=(2, 3, 4))
+        lhs = math.fsum(p * q for p, q in zip(zeros.scatter_add(axis, index, src).data, y.data))
+        rhs = math.fsum(p * q for p, q in zip(src.data, y.gather(axis, index).data))
+        assert close(lhs, rhs, rel=1e-12)
+        # 5 values sent to 4 or fewer positions, so some spots get more than one
+        weights = tensor([0.3 * v - 3.5 for v in range(24)], shape=(2, 3, 4))
+        gradcheck(lambda t, u: (t.scatter_add(axis, index, u) * weights).sum(), x, src)
+        x.scatter_add(axis, index, src).sum().backward()
+        assert index.grad == [0.0] * n
+
+    # src made by another op and scattered twice: both grads add up and go on back to u
+    def twice(t, u):
+        s2 = u.tanh()
+        return (t.scatter_add(1, [[[0, 2, 2, 1]], [[1, 1, 0, 0]]], s2).scatter_add(1, [[[2, 2, 0, 1]], [[0, 1, 2, 0]]], s2) * weights).sum()
+    gradcheck(twice, x, rand_shape(2, 1, 4))
+
+    # an embedding's backward: each row of the table gets the grads of every place its id was used
+    table = rand_shape(5, 3)
+    ids = [3, 0, 3, 1]
+    w = rand_shape(4, 3)
+    (table[ids] * w).sum().backward()
+    zeros = tensor([0.0] * 15, shape=(5, 3))
+    expected = zeros.scatter_add(0, [[i] * 3 for i in ids], w).data
+    assert all(close(p, q) for p, q in zip(table.grad, expected))
+
+    assert raises_with(lambda: a.scatter_add(1, [[2, 0], [1, 1]], tensor([[1.0], [2.0]])), ValueError, "src shaped like")
+    assert raises_with(lambda: a.scatter_add(1, [[0], [1], [2]], tensor([[1.0], [2.0], [3.0]])), ValueError, "shaped like")
+    assert raises_with(lambda: a.scatter_add(1, [[3], [0]], tensor([[1.0], [2.0]])), IndexError, "scatter_add position")
+    assert raises_with(lambda: a.scatter_add(1, [[0.5], [0]], tensor([[1.0], [2.0]])), TypeError, "scatter_add needs whole-number")
+
+
 def test_topk():
     # by hand, with a tie: the lower index comes first
     a = tensor([[1.0, 5.0, 2.0, 5.0], [7.0, 0.0, 3.0, -1.0]])

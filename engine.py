@@ -724,6 +724,33 @@ class tensor:
         out._backward = _backward
         return out
 
+    def scatter_add(self, axis, index, src):
+        # gather run backwards: adds each value of src into a copy of x, at the position
+        # index gives it along an axis. for a 2-d x:
+        #   axis=1: out[i][index[i][j]] += src[i][j]
+        #   axis=0: out[index[i][j]][j] += src[i][j]
+        # values sent to the same spot all add in. index and src have the same shape, which
+        # is x's in every dim but axis. x's grad passes straight through, and each src
+        # value's grad is out's grad where it was added, which is a gather. an embedding's
+        # backward is this: each row of the table gets the grads of every place its id was
+        # used. index gets no grad
+        index, dst = self._positions_along(axis, index, 'scatter_add')
+        if src.shape != index.shape:
+            raise ValueError(f"scatter_add needs src shaped like the index {index.shape}, got {src.shape}")
+        out_data = list(self.data)
+        for i, j in enumerate(dst):
+            out_data[j] += src.data[i]
+        out = tensor(out_data, shape=self.shape, children=(self, src), op='scatter_add')
+
+        def _backward():
+            for i in range(len(self.data)):
+                self.grad[i] += out.grad[i]
+            for i, j in enumerate(dst):
+                src.grad[i] += out.grad[j]
+
+        out._backward = _backward
+        return out
+
     def topk(self, k, axis=-1, largest=True):
         # the k largest values along an axis, biggest first, and where they were.
         # returns (values, indices), both shaped like x with axis cut down to k.
