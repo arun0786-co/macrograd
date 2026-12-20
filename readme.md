@@ -152,6 +152,7 @@ The datasets download into `datasets/` on the first run, and the saved weights g
 
 - Arithmetic: `+`, `-`, `*`, `/`, `**` and `@`. `@` also works on batches when the leading dims match.
 - `+` and `*` broadcast like numpy. Shapes line up from the right and size-1 dims repeat, so `(3, 1) + (4,)` gives `(3, 4)`. `.expand(shape)` does it explicitly.
+- `.repeat(*sizes)` tiles a tensor, `sizes[k]` copies along dim `k`, so `[1, 2].repeat(3)` is `[1, 2, 1, 2, 1, 2]`. Extra sizes add new dims on the left. Unlike `expand`, it copies dims of any size. Each value's gradient is the sum over its copies.
 - Reductions: `.sum`, `.mean`, `.var`, `.max`, `.argmax`, `.min` and `.argmin` take `axis` and `keepdim` and reduce everything by default. There's also `.std()`.
 - `.logsumexp(axis, keepdim)` is `log(sum(exp(x)))`, computed as `max + log(sum(exp(x - max)))` so big values don't overflow. It's a smooth max, and its gradient is the softmax. `log_softmax` is `x - x.logsumexp(axis=-1, keepdim=True)`.
 - `.prod(axis, keepdim)` multiplies the values together. Each value's gradient is the product of the others, built from running products from both ends, so a zero in the input still gets the right gradient.
