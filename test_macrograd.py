@@ -1585,6 +1585,48 @@ def test_huber_loss():
         assert raises_with(lambda: tensor([1.0]).huber_loss(tensor([0.0]), delta=bad), ValueError, "delta")
 
 
+def test_abs_and_l1_loss():
+    x = tensor([[-2.5, 0.0, 3.0], [1e-9, -1e-9, -7.0]])
+    a = x.abs()
+    assert a.shape == (2, 3) and a.data == [2.5, 0.0, 3.0, 1e-9, 1e-9, 7.0]
+    # the slope is the sign, and 0 at exactly 0
+    (a * tensor([[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]])).sum().backward()
+    assert x.grad == [-1.0, 0.0, 3.0, 4.0, -5.0, -6.0]
+    assert x.abs().abs().data == a.data and (-x).abs().data == a.data
+    assert tensor(-4.0).abs().data == [4.0]
+    random.seed(83)
+    r = rand_shape(3, 4, low=-2, high=2)
+    gradcheck(lambda t: (t.abs() * t).sum() + t.abs().mean(), r)
+
+    # errors 0.5, -2 and 2.5: the mean of their sizes
+    x, y = tensor([0.5, -2.0, 3.0]), tensor([0.0, 0.0, 0.5])
+    loss = x.l1_loss(y)
+    assert loss.shape == () and close(loss.data[0], 5.0 / 3)
+    # each value's grad is the sign of its error over the number of values, however big the
+    # error; the target gets the opposite
+    loss.backward()
+    assert all(close(g, e) for g, e in zip(x.grad, [1 / 3, -1 / 3, 1 / 3]))
+    assert all(close(g, e) for g, e in zip(y.grad, [-1 / 3, 1 / 3, -1 / 3]))
+
+    for shape in [(4,), (2, 3), (3, 2, 2)]:
+        x, y = rand_shape(*shape, low=-3, high=3), rand_shape(*shape, low=-3, high=3)
+        n = len(x.data)
+        assert close(x.l1_loss(y).data[0], math.fsum(abs(p - q) for p, q in zip(x.data, y.data)) / n)
+        gradcheck(lambda p, q: p.l1_loss(q), x, y)
+        # huber with a delta smaller than every error is delta * (l1 - delta / 2)
+        small = min(abs(p - q) for p, q in zip(x.data, y.data)) / 2
+        assert close(x.huber_loss(y, delta=small).data[0], small * (x.l1_loss(y).data[0] - small / 2))
+
+    # an outlier pushes no harder than any other value
+    x = tensor([0.1, -0.2, 50.0])
+    x.l1_loss(tensor([0.0, 0.0, 0.0])).backward()
+    assert all(close(g, e) for g, e in zip(x.grad, [1 / 3, -1 / 3, 1 / 3]))
+    assert tensor([1.0, 2.0]).l1_loss(tensor([1.0, 2.0])).data == [0.0]
+
+    assert raises_with(lambda: tensor([1.0, 2.0]).l1_loss(tensor([1.0])), ValueError, "Shape mismatch")
+    assert raises_with(lambda: tensor([[1.0, 2.0]]).l1_loss(tensor([1.0, 2.0])), ValueError, "Shape mismatch")
+
+
 def test_kl_div():
     def ref(logits, targets):
         total = []
