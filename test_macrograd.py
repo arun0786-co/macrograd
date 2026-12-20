@@ -1467,6 +1467,63 @@ def test_topk():
     assert raises(lambda: a.topk(1, axis=2), IndexError)
 
 
+def test_sort():
+    # by hand, with ties: equal values keep their order both ways
+    a = tensor([[3.0, 1.0, 2.0, 1.0], [0.0, -2.0, 5.0, 4.0]])
+    v, i = a.sort()
+    assert v.data == [1.0, 1.0, 2.0, 3.0, -2.0, 0.0, 4.0, 5.0] and i.data == [1, 3, 2, 0, 1, 0, 3, 2]
+    assert v.shape == i.shape == (2, 4)
+    v, i = a.sort(descending=True)
+    assert v.data == [3.0, 2.0, 1.0, 1.0, 5.0, 4.0, 0.0, -2.0] and i.data == [0, 2, 1, 3, 2, 3, 0, 1]
+    v, i = a.sort(axis=0)
+    assert v.data == [0.0, -2.0, 2.0, 1.0, 3.0, 1.0, 5.0, 4.0] and i.data == [1, 1, 0, 0, 0, 0, 1, 1]
+    assert a.argsort().data == a.sort()[1].data
+    assert a.argsort(axis=0, descending=True).data == a.sort(axis=0, descending=True)[1].data
+
+    # 3-d, every axis, both ways, against python's sorted on each column
+    random.seed(87)
+    x = rand_shape(2, 3, 4)
+    for axis in [0, 1, 2, -1]:
+        for descending in [False, True]:
+            v, i = x.sort(axis, descending)
+            assert v.shape == i.shape == x.shape
+            for p in range(2):
+                for q in range(3):
+                    for r in range(4):
+                        spot = [p, q, r]
+                        column = []
+                        for j in range(x.shape[axis]):
+                            spot[axis] = j
+                            column.append(x.get_element(*spot))
+                        spot[axis] = (p, q, r)[axis]
+                        want = sorted(range(len(column)), key=lambda j: column[j], reverse=descending)[spot[axis]]
+                        assert i.get_element(p, q, r) == want and v.get_element(p, q, r) == column[want]
+            # gather with the argsort is the sorted tensor, and sorting again changes nothing
+            assert x.gather(axis, x.argsort(axis, descending)).data == v.data
+            assert v.sort(axis, descending)[0].data == v.data
+
+    # argsort of an argsort gives each value's rank
+    r = tensor([30.0, 10.0, 40.0, 20.0])
+    assert r.argsort().data == [1, 3, 0, 2] and tensor(r.argsort().data).argsort().data == [2, 0, 3, 1]
+    # the middle value of each row
+    assert a.sort()[0][:, 2].data == [2.0, 4.0]
+    assert tensor(5.0).reshape(1).sort()[0].data == [5.0]
+
+    # each value's grad goes back to where it came from
+    b = tensor([2.0, 0.5, 1.0])
+    (b.sort()[0] * tensor([1.0, 10.0, 100.0])).sum().backward()
+    assert b.grad == [100.0, 1.0, 10.0]
+    weights = rand_shape(2, 3, 4)
+    for axis in [0, 1, 2]:
+        gradcheck(lambda t: (t.sort(axis, descending=axis == 1)[0] * weights).sum(), x)
+    v, i = x.sort()
+    v.sum().backward()
+    assert i.grad == [0.0] * 24
+
+    assert raises(lambda: a.sort(axis=2), IndexError)
+    assert raises(lambda: a.argsort(axis=-3), IndexError)
+
+
 
 def test_concat():
     a = tensor([[1.0, 2.0], [3.0, 4.0]])
