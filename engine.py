@@ -780,6 +780,18 @@ class tensor:
         indices = tensor(indices, shape=shape)
         return self.gather(axis, indices), indices
 
+    def sort(self, axis=-1, descending=False):
+        # sorts the values along an axis, smallest first, or biggest first with
+        # descending=True, and returns (values, indices) like topk, which this is with k as
+        # the whole axis. equal values keep their order (a stable sort). values come from
+        # gather, so each one's grad goes back to where it came from; indices get no grad
+        return self.topk(self.shape[axis], axis, largest=descending)
+
+    def argsort(self, axis=-1, descending=False):
+        # the positions that would sort x along an axis: x.gather(axis, x.argsort(axis))
+        # is x sorted
+        return self.sort(axis, descending)[1]
+
     @staticmethod
     def _broadcast_shape(a, b):
         # line the shapes up from the right. in each position the sizes must match or one
