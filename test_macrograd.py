@@ -619,6 +619,58 @@ def test_prod():
     assert raises(lambda: x.prod(-2), IndexError)
 
 
+def test_cumprod():
+    a = tensor([1.0, 2.0, 3.0, 4.0])
+    c = a.cumprod(0)
+    assert c.data == [1.0, 2.0, 6.0, 24.0] and c.shape == (4,)
+    # 1 + 2 + 6 + 24 with one factor taken out of each term that has it
+    c.sum().backward()
+    assert a.grad == [33.0, 16.0, 10.0, 6.0]
+
+    m = tensor([[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]])
+    assert m.cumprod(0).data == [1.0, 2.0, 3.0, 4.0, 10.0, 18.0] and m.cumprod(0).shape == (2, 3)
+    assert m.cumprod(1).data == [1.0, 2.0, 6.0, 4.0, 20.0, 120.0]
+    assert m.cumprod(-1).data == m.cumprod(1).data
+
+    random.seed(88)
+    x = rand_shape(2, 3, 4)
+    for axis in [0, 1, 2]:
+        c = x.cumprod(axis)
+        assert c.shape == x.shape
+        for i in range(2):
+            for j in range(3):
+                for k in range(4):
+                    index = [i, j, k]
+                    expected = math.prod(x.get_element(*(index[:axis] + [t] + index[axis + 1:]))
+                                         for t in range(index[axis] + 1))
+                    assert close(c.get_element(*index), expected)
+        # the last running product along the axis is the prod over it
+        last = [slice(None)] * 3
+        last[axis] = -1
+        assert c[tuple(last)].data == x.prod(axis=axis).data
+
+        # distinct weights, so a grad landing in the wrong position would show up
+        weights = tensor([0.3 * v - 1.5 for v in range(24)], shape=x.shape)
+        gradcheck(lambda t: (t.cumprod(axis) * weights).sum(), x)
+    # x used twice: the grads from both add up
+    gradcheck(lambda t: (t.cumprod(1) * t).sum(), x)
+    # in the middle of a graph, the grad has to get past it to x
+    gradcheck(lambda t: t.cumprod(0).cumprod(2).tanh().sum(), x)
+
+    # after a zero every running product is 0, but the zero itself still gets a grad:
+    # for [2, 0, 3, 4] it is 2 + 2 * 3 + 2 * 3 * 4. a second zero cuts that sum short
+    z = tensor([[2.0, 0.0, 3.0, 4.0], [2.0, 0.0, 3.0, 0.0]])
+    c = z.cumprod(1)
+    assert c.data == [2.0, 0.0, 0.0, 0.0] * 2
+    c.sum().backward()
+    assert z.grad == [1.0, 32.0, 0.0, 0.0, 1.0, 8.0, 0.0, 0.0]
+    gradcheck(lambda t: t.cumprod(1).sum(), z)
+
+    assert raises(lambda: x.cumprod(3), IndexError)
+    assert raises(lambda: x.cumprod(-4), IndexError)
+    assert raises(lambda: tensor(3.0).cumprod(0), IndexError)
+
+
 def test_logsumexp():
     def ref(values):
         return math.log(math.fsum(math.exp(v) for v in values))
