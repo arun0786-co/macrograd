@@ -1317,6 +1317,43 @@ class tensor:
         out._backward = _backward
         return out
 
+    def cumprod(self, axis):
+        # running product along one axis: out[k] = x[0] * x[1] * ... * x[k] at every position
+        # of the other axes. the shape stays the same, and the last value along the axis is
+        # the prod. x[j] is in every out[k] with k >= j, and there its grad is the product of
+        # the others: x[0] * ... * x[j-1], which is out[j-1], times x[j+1] * ... * x[k].
+        # so x[j] gets out[j-1] * rest[j], where rest[j] adds up the second part over k:
+        # rest[j] = out.grad[j] + x[j+1] * out.grad[j+1] + x[j+1] * x[j+2] * out.grad[j+2] + ...
+        #         = out.grad[j] + x[j+1] * rest[j+1]
+        # which is one pass from the other end. nothing is divided, so zeros are fine
+        outer, size, inner, _ = self._reduce_layout(axis, keepdim=True)
+        out_data = [0.0] * len(self.data)
+        for o in range(outer):
+            for r in range(inner):
+                total = 1.0
+                for k in range(size):
+                    i = (o * size + k) * inner + r
+                    total *= self.data[i]
+                    out_data[i] = total
+
+        out = tensor(out_data, shape=self.shape, children=(self,), op='cumprod')
+
+        def _backward():
+            for o in range(outer):
+                for r in range(inner):
+                    rest = 0.0
+                    for k in reversed(range(size)):
+                        i = (o * size + k) * inner + r
+                        # one step along the axis is inner positions in the flat data
+                        if k < size - 1:
+                            rest *= self.data[i + inner]
+                        rest += out.grad[i]
+                        before = out.data[i - inner] if k > 0 else 1.0
+                        self.grad[i] += before * rest
+
+        out._backward = _backward
+        return out
+
     def logsumexp(self, axis=None, keepdim=False):
         # log(sum of exp(x)) over one axis, or over everything with axis=None. exp(1000) is
         # already too big for a float, so first take out the largest value m:
