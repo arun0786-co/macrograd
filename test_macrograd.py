@@ -933,6 +933,53 @@ def test_clamp():
     assert raises(lambda: x.clamp(1.0, 0.0), ValueError)
 
 
+def test_maximum_minimum():
+    a = tensor([[1.0, 5.0, -2.0], [0.0, -3.0, 4.0]])
+    b = tensor([[2.0, 3.0, -2.0], [-1.0, -1.0, 4.0]])
+    weights = tensor([[1.0, 10.0, 100.0], [2.0, 20.0, 200.0]])
+    out = a.maximum(b)
+    assert out.data == [2.0, 5.0, -2.0, 0.0, -1.0, 4.0] and out.shape == (2, 3)
+    # the bigger side gets the grad, and a tie gives each side half
+    (out * weights).sum().backward()
+    assert a.grad == [0.0, 10.0, 50.0, 2.0, 0.0, 100.0]
+    assert b.grad == [1.0, 0.0, 50.0, 0.0, 20.0, 100.0]
+
+    a, b = tensor(a.data, shape=(2, 3)), tensor(b.data, shape=(2, 3))
+    out = a.minimum(b)
+    assert out.data == [1.0, 3.0, -2.0, -1.0, -3.0, 4.0] and out.shape == (2, 3)
+    (out * weights).sum().backward()
+    assert a.grad == [1.0, 0.0, 50.0, 0.0, 20.0, 100.0]
+    assert b.grad == [0.0, 10.0, 50.0, 2.0, 0.0, 100.0]
+
+    # with itself every position is a tie, and the two halves add up to 1
+    c = tensor([1.0, -2.0])
+    assert c.maximum(c).data == c.minimum(c).data == c.data
+    c.maximum(c).sum().backward()
+    assert c.grad == [1.0, 1.0]
+
+    # against a number: maximum(0) is relu
+    x = tensor([-1.5, 0.5, 3.0])
+    assert x.maximum(0).data == x.relu().data and x.minimum(1.0).data == [-1.5, 0.5, 1.0]
+
+    # broadcasting: (2, 1) with (3,), and python's max and min on every pair
+    random.seed(89)
+    p, q = rand_shape(2, 1), rand_shape(3)
+    assert p.maximum(q).shape == p.minimum(q).shape == (2, 3)
+    assert p.maximum(q).data == [max(u, v) for u in p.data for v in q.data]
+    assert p.minimum(q).data == [min(u, v) for u in p.data for v in q.data]
+    gradcheck(lambda s, t: (s.maximum(t) * weights).sum(), p, q)
+    gradcheck(lambda s, t: (s.minimum(t) * weights).sum(), p, q)
+
+    # in the middle of a graph, with both inputs used twice
+    y, z = rand_shape(2, 3), rand_shape(2, 3)
+    gradcheck(lambda s, t: (s.maximum(t) * s * t).sum(), y, z)
+    gradcheck(lambda s, t: ((s * t).maximum(s.tanh()) * t).sum(), y, z)
+    gradcheck(lambda s, t: ((s * t).minimum(s.tanh()) * t).sum(), y, z)
+
+    assert raises(lambda: a.maximum(tensor([1.0, 2.0])), ValueError)
+    assert raises(lambda: a.minimum(tensor([1.0, 2.0])), ValueError)
+
+
 def test_where():
     cond = [[True, False, True], [False, False, True]]
     a = tensor([[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]])
