@@ -155,6 +155,7 @@ The datasets download into `datasets/` on the first run, and the saved weights g
 - `.repeat(*sizes)` tiles a tensor, `sizes[k]` copies along dim `k`, so `[1, 2].repeat(3)` is `[1, 2, 1, 2, 1, 2]`. Extra sizes add new dims on the left. Unlike `expand`, it copies dims of any size. Each value's gradient is the sum over its copies.
 - Reductions: `.sum`, `.mean`, `.var`, `.max`, `.argmax`, `.min` and `.argmin` take `axis` and `keepdim` and reduce everything by default. There's also `.std()`.
 - `.logsumexp(axis, keepdim)` is `log(sum(exp(x)))`, computed as `max + log(sum(exp(x - max)))` so big values don't overflow. It's a smooth max, and its gradient is the softmax. `log_softmax` is `x - x.logsumexp(axis=-1, keepdim=True)`.
+- `.norm(axis, keepdim)` is the length of a vector, `sqrt(sum(x ** 2))`. Its gradient is the vector scaled to length 1, and 0 for a vector of zeros.
 - `.prod(axis, keepdim)` multiplies the values together. Each value's gradient is the product of the others, built from running products from both ends, so a zero in the input still gets the right gradient.
 - `.cumsum(axis)` keeps a running total along an axis, so `[1, 2, 3]` becomes `[1, 3, 6]`. The shape stays the same, and the last value along the axis is the sum.
 - `.cumprod(axis)` keeps a running product along an axis, so `[1, 2, 3, 4]` becomes `[1, 2, 6, 24]`. The last value along the axis is the prod. Backward is one pass from the other end and never divides, so a zero in the input still gets the right gradient.
