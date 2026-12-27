@@ -1431,6 +1431,32 @@ class tensor:
         out._backward = _backward
         return out
     
+    def norm(self, axis=None, keepdim=False):
+        # the length of a vector, sqrt(x_0^2 + x_1^2 + ...), over everything with axis=None
+        # or along one axis. d out / d x_i = x_i / out, the vector scaled to length 1. its own
+        # op, like std, because a vector of zeros would hit 0 ** -0.5 in pow's backward: the
+        # length is at its minimum there, so it gets a grad of 0
+        if axis is None:
+            outer, size, inner = 1, len(self.data), 1
+            shape = (1,) * len(self.shape) if keepdim else ()
+        else:
+            outer, size, inner, shape = self._reduce_layout(axis, keepdim)
+
+        # groups[j] lists the input positions that go into output value j
+        groups = [[(o * size + k) * inner + r for k in range(size)] for o in range(outer) for r in range(inner)]
+        out_data = [sum(self.data[i] ** 2 for i in group) ** 0.5 for group in groups]
+        out = tensor(out_data, shape=shape, children=(self,), op='norm')
+
+        def _backward():
+            for j, group in enumerate(groups):
+                if out.data[j] == 0.0:
+                    continue
+                for i in group:
+                    self.grad[i] += self.data[i] / out.data[j] * out.grad[j]
+
+        out._backward = _backward
+        return out
+
     def _max_positions(self, axis, keepdim):
         # for each output value: the flat position of the largest input along the axis,
         # and its index along that axis. on ties the first one wins.

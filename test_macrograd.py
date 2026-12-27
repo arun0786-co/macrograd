@@ -980,6 +980,41 @@ def test_maximum_minimum():
     assert raises(lambda: a.minimum(tensor([1.0, 2.0])), ValueError)
 
 
+def test_norm():
+    x = tensor([[3.0, 4.0], [-5.0, 12.0]])
+    out = x.norm(axis=1)
+    assert out.data == [5.0, 13.0] and out.shape == (2,)
+    # each row scaled to length 1, times the weight on its output
+    (out * tensor([1.0, 2.0])).sum().backward()
+    assert all(close(g, e) for g, e in zip(x.grad, [3 / 5, 4 / 5, -10 / 13, 24 / 13]))
+    assert close(x.norm().data[0], math.sqrt(9 + 16 + 25 + 144)) and x.norm().shape == ()
+    assert x.norm(keepdim=True).shape == (1, 1)
+    assert tensor(-3.0).norm().data == [3.0]
+
+    random.seed(90)
+    x = rand_shape(2, 3, 4)
+    for axis in [None, 0, 1, 2, -1]:
+        for keepdim in [False, True]:
+            assert x.norm(axis, keepdim).shape == x.sum(axis, keepdim).shape
+        out = x.norm(axis)
+        assert all(close(v, math.sqrt(s)) for v, s in zip(out.data, (x * x).sum(axis).data))
+        r = rand_shape(*out.shape)
+        gradcheck(lambda t: (t.norm(axis) * r).sum(), x)
+    # x used twice, in the middle of a graph: rows scaled to length 1
+    r = rand_shape(2, 3, 4)
+    gradcheck(lambda t: (t.tanh() / t.tanh().norm(axis=2, keepdim=True) * r).sum() + (t.norm(0) * t).sum(), x)
+
+    # zeros get a grad of 0, not nan, and don't disturb the other rows
+    z = tensor([[0.0, 0.0], [3.0, 4.0]])
+    out = z.norm(axis=1)
+    assert out.data == [0.0, 5.0]
+    out.sum().backward()
+    assert z.grad[:2] == [0.0, 0.0] and all(close(g, e) for g, e in zip(z.grad[2:], [0.6, 0.8]))
+
+    assert raises(lambda: x.norm(3), IndexError)
+    assert raises(lambda: x.norm(-4), IndexError)
+
+
 def test_where():
     cond = [[True, False, True], [False, False, True]]
     a = tensor([[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]])
