@@ -1482,6 +1482,32 @@ class tensor:
     def argmin(self, axis=None, keepdim=False):
         return (-self).argmax(axis, keepdim)
 
+    def maximum(self, other):
+        # the bigger of two values at every position, where max looks for the biggest value
+        # inside one tensor. other can be a number or broadcast against x like +. the bigger
+        # side decides the output, so it gets the grad and the smaller side gets nothing. on
+        # a tie each side gets half, as in pytorch
+        if isinstance(other, (int, float)):
+            other = tensor([other] * len(self.data), shape=self.shape)
+        shape = self._broadcast_shape(self.shape, other.shape)
+        a, b = self.expand(shape), other.expand(shape)
+
+        out = tensor([x if x > y else y for x, y in zip(a.data, b.data)], shape=shape,
+                     children=(a, b), op='maximum')
+
+        def _backward():
+            for i, (x, y) in enumerate(zip(a.data, b.data)):
+                share = 1.0 if x > y else 0.5 if x == y else 0.0
+                a.grad[i] += share * out.grad[i]
+                b.grad[i] += (1.0 - share) * out.grad[i]
+
+        out._backward = _backward
+        return out
+
+    def minimum(self, other):
+        # the smaller of two values: min(x, y) = -max(-x, -y), the same flip min uses
+        return -(-self).maximum(-other)
+
     def clamp(self, min=None, max=None):
         # limits every value to [min, max]. either bound can be None for no limit, so
         # clamp(min=0) is relu. inside the range the output is x, slope 1; where a bound
