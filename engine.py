@@ -1197,6 +1197,22 @@ class tensor:
         out._backward = _backward
         return out
 
+    def elu(self, alpha=1.0):
+        # x above 0, and alpha * (exp(x) - 1) below, which flattens out at -alpha instead of
+        # stopping at 0 like relu (Clevert et al., 2015). negative values keep a small slope,
+        # alpha * exp(x), which is out + alpha. with alpha = 1 both sides have slope 1 at 0,
+        # so there is no corner. 0 itself counts as the negative side, as in pytorch
+        out_data = [x if x > 0 else alpha * (self._taylor_exp(x) - 1.0) for x in self.data]
+        out = tensor(out_data, shape=self.shape, children=(self,), op='elu')
+
+        def _backward():
+            for i, x in enumerate(self.data):
+                slope = 1.0 if x > 0 else out.data[i] + alpha
+                self.grad[i] += slope * out.grad[i]
+
+        out._backward = _backward
+        return out
+
     def _reduce_layout(self, axis, keepdim):
         # for reducing over one axis: flat data is laid out as [outer][size][inner], where
         # size is the axis being reduced. position (o, k, r) is at (o * size + k) * inner + r,

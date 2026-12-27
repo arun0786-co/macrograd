@@ -1015,6 +1015,25 @@ def test_norm():
     assert raises(lambda: x.norm(-4), IndexError)
 
 
+def test_elu():
+    values = [-30.0, -2.0, -0.5, 0.0, 0.5, 3.0]
+    for alpha in [1.0, 0.3]:
+        x = tensor(values)
+        out = x.elu(alpha)
+        assert all(close(v, a if a > 0 else alpha * math.expm1(a)) for v, a in zip(out.data, values))
+        weights = [1.0, -2.0, 3.0, 4.0, -5.0, 6.0]
+        (out * tensor(weights)).sum().backward()
+        assert all(close(g, w * (1.0 if a > 0 else alpha * math.exp(a))) for g, w, a in zip(x.grad, weights, values))
+    assert tensor(values).elu().data == tensor(values).elu(1.0).data
+
+    random.seed(91)
+    x = rand_shape(2, 3)
+    assert x.elu().shape == (2, 3)
+    # in the middle of a graph, with x used twice
+    gradcheck(lambda t: ((t * 2.0).elu(0.7) * t).sum(), x)
+    gradcheck(lambda t: (t.elu() * t).sum(), x)
+
+
 def test_where():
     cond = [[True, False, True], [False, False, True]]
     a = tensor([[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]])
